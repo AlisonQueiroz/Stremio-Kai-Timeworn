@@ -4,6 +4,8 @@ import * as nav from '../lib/nav.js';
 import * as addons from '../api/addons.js';
 import * as stremio from '../api/stremio.js';
 import * as server from '../api/server.js';
+import * as downloads from '../api/downloads.js';
+import * as wake from '../api/wake.js';
 import * as hero from '../api/hero.js';
 import * as store from '../lib/store.js';
 import { toast, spinnerLine, menu, fmtTime } from '../ui.js';
@@ -43,6 +45,7 @@ function DetailsView(type, id, opts) {
   let mode = 'none';
   let season = null;
   let streamsVideo = null;
+  let refreshOnPc = null; // atualiza a marca "No PC" da lista de fontes aberta (ao voltar do player)
   let alive = true;
   let watchBtn = null;
   let libBtn = null;
@@ -102,6 +105,7 @@ function DetailsView(type, id, opts) {
 
     watchBtn = h('div.btn.primary', { focusable: true, 'data-autofocus': '', onSelect: onWatch });
     libBtn = h('div.btn', { focusable: true, onSelect: toggleLibrary });
+    const dlBtn = server.baseUrl() ? h('div.btn', { focusable: true, html: '<span class="ico">⬇</span>' + t('Baixar para depois'), onSelect: onDownload }) : null;
     updateButtons();
     info.appendChild(logo);
     info.appendChild(title);
@@ -110,7 +114,7 @@ function DetailsView(type, id, opts) {
     info.appendChild(genres);
     info.appendChild(desc);
     info.appendChild(castLine);
-    info.appendChild(h('div.details-buttons', { 'data-group': '' }, [watchBtn, libBtn]));
+    info.appendChild(h('div.details-buttons', { 'data-group': '' }, [watchBtn, libBtn, dlBtn]));
     loadExtras({ logo: logo, title: title, desc: desc, castLine: castLine, ratingsEl: ratingsEl });
   }
 
@@ -194,6 +198,148 @@ function DetailsView(type, id, opts) {
     } else {
       showStreams({ id: movieVideoId(), title: meta.name }, true);
     }
+  }
+
+  // ---------- Baixar para depois (no PC) ----------
+  function epLabel(v) {
+    return 'T' + v.season + 'E' + v.episode + (v.name || v.title ? ' · ' + (v.name || v.title) : '');
+  }
+
+  function onDownload() {
+    if (!isSeries()) return downloadPrefs([{ id: movieVideoId(), title: meta.name }]);
+    const vids = sortedVideos(meta);
+    const next = nextUpVideo() || vids[0];
+    const seasonVids = vids.filter((v) => v.season === next.season);
+    menu(
+      t('Baixar para depois'),
+      [
+        { label: t('Só um episódio'), sub: epLabel(next), value: 'one', checked: true },
+        { label: t('Temporada {s} inteira', { s: next.season }), sub: t('{n} episódios', { n: seasonVids.length }), value: 'season' },
+        { label: t('Série inteira'), sub: t('{n} episódios', { n: vids.length }), value: 'all' },
+        { label: t('Escolher episódios...'), value: 'custom' },
+      ],
+      {
+        center: true,
+        onPick: (v) => {
+          if (v === 'one') downloadPrefs([next]);
+          else if (v === 'season') downloadPrefs(seasonVids);
+          else if (v === 'all') downloadPrefs(vids);
+          else pickSeason(next.season, {});
+        },
+      }
+    );
+  }
+
+  function pickSeason(current, selected) {
+    const seasons = uniqueSeasons();
+    if (seasons.length <= 1) return pickEpisodes(current, selected);
+    menu(
+      t('Escolha a temporada'),
+      seasons.map((sn) => ({ label: t('Temporada {s}', { s: sn }), value: sn, checked: sn === current })),
+      { onPick: (sn) => pickEpisodes(sn, selected) }
+    );
+  }
+
+  // Seleção múltipla: cada escolha marca/desmarca e o menu reabre; "Baixar selecionados" confirma.
+  function pickEpisodes(sn, selected) {
+    const vids = sortedVideos(meta).filter((v) => v.season === sn);
+    const count = Object.keys(selected).length;
+    const opts = [
+      { label: t('Baixar selecionados ({n})', { n: count }), value: '__ok' },
+      { label: t('Outra temporada...'), value: '__season' },
+    ].concat(vids.map((v) => ({ label: (selected[v.id] ? '☑ ' : '☐ ') + epLabel(v), value: v.id, checked: !!selected[v.id] })));
+    menu(t('Escolher episódios'), opts, {
+      onPick: (id) => {
+        if (id === '__ok') {
+          const all = sortedVideos(meta).filter((v) => selected[v.id]);
+          if (!all.length) return toast(t('Nenhum episódio selecionado.'));
+          return downloadPrefs(all);
+        }
+        if (id === '__season') return pickSeason(sn, selected);
+        if (selected[id]) delete selected[id];
+        else selected[id] = true;
+        pickEpisodes(sn, selected);
+      },
+    });
+  }
+
+  const AUDIO_OPTS = [
+    { v: 'pt', l: 'Português (dublado)' },
+    { v: 'en', l: 'Inglês (original)' },
+    { v: 'dual', l: 'Dual áudio (português + inglês)' },
+    { v: 'any', l: 'Qualquer' },
+  ];
+  const QUALITY_OPTS = [
+    { v: '1080', l: '1080p' },
+    { v: '2160', l: '4K' },
+    { v: '720', l: '720p' },
+    { v: 'best', l: 'Melhor disponível' },
+  ];
+  const SIZE_OPTS = [0, 2, 4, 8, 15];
+
+  function downloadPrefs(videos) {
+    const p = downloads.prefs();
+    const a = AUDIO_OPTS.find((x) => x.v === p.audio) || AUDIO_OPTS[0];
+    const q = QUALITY_OPTS.find((x) => x.v === String(p.quality)) || QUALITY_OPTS[0];
+    const sizeLabel = p.maxGB ? t('até {n} GB por arquivo', { n: p.maxGB }) : t('sem limite de tamanho');
+    const what = videos.length === 1 ? videos[0].title || epLabel(videos[0]) : t('{n} episódios', { n: videos.length });
+    menu(
+      t('Baixar: {w}', { w: what }),
+      [
+        { label: t('Áudio: {x}', { x: t(a.l) }) + '  ›', sub: t('Trocar · a legenda pt-BR vem junto (se não existir, é traduzida)'), value: 'audio' },
+        { label: t('Qualidade: {x}', { x: t(q.l) }) + '  ›', sub: t('Trocar · se não houver, pega a mais próxima abaixo'), value: 'quality' },
+        { label: t('Tamanho: {x}', { x: sizeLabel }) + '  ›', sub: t('Trocar · limite por arquivo'), value: 'size' },
+        { label: '⬇ ' + t('Baixar'), sub: t(a.l) + ' · ' + t(q.l) + ' · ' + sizeLabel, value: 'go', checked: true },
+      ],
+      {
+        center: true,
+        onPick: (v) => {
+          if (v === 'go') return sendDownload(videos, p);
+          const choose = (title, list, cur, key) =>
+            menu(title, list.map((x) => ({ label: x.l, value: x.v, checked: x.v === cur })), {
+              onPick: (val) => {
+                p[key] = val;
+                downloads.savePrefs(p);
+                downloadPrefs(videos);
+              },
+            });
+          if (v === 'audio') choose(t('Áudio preferido'), AUDIO_OPTS.map((x) => ({ v: x.v, l: t(x.l) })), p.audio, 'audio');
+          else if (v === 'quality') choose(t('Qualidade'), QUALITY_OPTS.map((x) => ({ v: x.v, l: t(x.l) })), String(p.quality), 'quality');
+          else
+            choose(
+              t('Tamanho máximo por arquivo'),
+              SIZE_OPTS.map((n) => ({ v: n, l: n ? t('até {n} GB', { n: n }) : t('Sem limite') })),
+              p.maxGB,
+              'maxGB'
+            );
+        },
+      }
+    );
+  }
+
+  function sendDownload(videos, p) {
+    const streamAddons = addons.withResource('stream', meta.type, videos[0].id).map((a) => a.transportUrl);
+    if (!streamAddons.length) return toast(t('Nenhum addon de fontes na sua conta.'));
+    downloads
+      .add({
+        type: meta.type,
+        metaId: meta.id,
+        title: meta.name,
+        poster: meta.poster,
+        prefs: p,
+        addons: streamAddons,
+        videos: videos.map((v) => ({
+          videoId: v.id,
+          season: isSeries() ? v.season : null,
+          episode: isSeries() ? v.episode : null,
+          subtitle: isSeries() ? epLabel(v) : null,
+        })),
+      })
+      .then((r) => {
+        const n = (r && r.added && r.added.length) || 0;
+        toast(n ? t('{n} na fila de downloads. Acompanhe na aba Downloads.', { n: n }) : t('Já estava na fila de downloads.'), 5000);
+      })
+      .catch(() => toast(t('O serviço de downloads do PC não respondeu.'), 5000));
   }
 
   function toggleLibrary() {
@@ -319,7 +465,47 @@ function DetailsView(type, id, opts) {
     if (!server.needsServer(s)) return Infinity;
     const seeds = streamSeeds(s);
     if (seeds < 0) return -1;
-    return seeds / Math.max(streamMbps(s) || 8, 2);
+    return (seeds / Math.max(streamMbps(s) || 8, 2)) * langFactor(s);
+  }
+
+  // Idiomas de áudio pelo título da fonte. O Torrentio põe bandeiras (🇬🇧 / 🇷🇺) quando há mais de um idioma
+  // ou o idioma não é inglês; sem bandeira e sem título em cirílico, o lançamento costuma ser só em inglês.
+  // Retorna { pt, en, other } (booleans) ou null se não dá para saber.
+  function audioLangs(s) {
+    const text = streamText(s);
+    const r = { pt: false, en: false, other: false };
+    // Grupos brasileiros comuns que não marcam o idioma no título.
+    const brGroup = /starck|bludv|lapumia|comando|makingoff|torrent ?dos ?filmes|vaca ?torrent|acesse/i.test(text);
+    const flags = text.match(/(?:\uD83C[\uDDE6-\uDDFF]){2}/g) || [];
+    // Muitas bandeiras (ex.: YTS com 20+) são as LEGENDAS incluídas, não o áudio: não dá para deduzir por elas.
+    const flagsAreSubs = flags.length >= 3;
+    const flagPt = !flagsAreSubs && /🇧🇷|🇵🇹/.test(text);
+    if (flagPt || /dublad|nacional|pt-?br|portugu/i.test(text) || brGroup || (/\bdual\b/i.test(text) && /[ãõçâêô]/i.test(text))) r.pt = true;
+    if ((!flagsAreSubs && /🇬🇧|🇺🇸/.test(text)) || /\benglish\b/i.test(text)) r.en = true;
+    // Outras bandeiras (pares de "regional indicators") que não são BR/PT/GB/US.
+    if (!flagsAreSubs && flags.some((f) => ['🇧🇷', '🇵🇹', '🇬🇧', '🇺🇸'].indexOf(f) < 0)) r.other = true;
+    const cyr = /[Ѐ-ӿ]/.test(text);
+    if (cyr) r.other = true;
+    // Lançamento russo: a 🇬🇧 do Torrentio em geral é da legenda; só conta como áudio se o título disser.
+    if (cyr && r.en && !/original|оригинал|\beng\b|английск/i.test(text)) r.en = false;
+    // Sem bandeiras (ou só bandeiras de legenda) e sem cirílico: lançamento costuma ter só o áudio original em inglês.
+    if ((!flags.length || flagsAreSubs) && !cyr && !r.pt && !/multi/i.test(text)) r.en = true;
+    if (!r.pt && !r.en && !r.other) return null;
+    return r;
+  }
+
+  // Prioridade pelo idioma: português (dublado) > inglês > só outros idiomas.
+  // Segue o idioma de legenda preferido: quem usa legenda em inglês prioriza áudio em inglês.
+  function prefersPt() {
+    return /^(pob|por|pt)/i.test(((store.settings().subtitleLangs || [])[0] || 'pob') + '');
+  }
+
+  function langFactor(s) {
+    const a = audioLangs(s);
+    if (!a) return 1;
+    if (a.pt) return prefersPt() ? 3 : 1.5;
+    if (a.en) return prefersPt() ? 1 : 3;
+    return 0.2;
   }
 
   function sortByFluency(streams) {
@@ -333,6 +519,12 @@ function DetailsView(type, id, opts) {
   function streamBadges(s) {
     const text = streamText(s);
     const out = [];
+    const a = server.needsServer(s) ? audioLangs(s) : null;
+    if (a) {
+      if (a.pt) out.push({ t: t('Áudio PT'), ok: true, audio: true });
+      if (a.en) out.push({ t: t('Áudio EN'), audio: true });
+      if (!a.pt && !a.en) out.push({ t: t('Áudio em outro idioma'), warn: true, audio: true });
+    }
     if (/2160p|\b4k\b|uhd/i.test(text)) out.push({ t: '4K' });
     if (/dolby.?vision|\bdovi\b|\bdv\b/i.test(text)) out.push({ t: 'Dolby Vision', warn: true });
     else if (/hdr/i.test(text)) out.push({ t: 'HDR' });
@@ -347,9 +539,10 @@ function DetailsView(type, id, opts) {
     streamsVideo = video;
     clear(panel);
     const head = isSeries() ? 'T' + video.season + 'E' + video.episode + ' · ' + (video.name || video.title || '') : t('Fontes');
-    const filterBtn = h('div.btn.small', { focusable: true, text: t('Todos ▾'), onSelect: () => filterMenu() });
+    const filterBtn = h('div.btn.small', { focusable: true, text: t('Todos') + ' ›', onSelect: () => filterMenu() });
     const speedBtn = h('div.btn.small', { focusable: true, text: '⚡ ' + t('Medir velocidade'), onSelect: () => measureSpeeds() });
-    panel.appendChild(h('div.panel-head', { 'data-group': '' }, [h('h2', { text: head }), speedBtn, filterBtn]));
+    const sortBtn = h('div.btn.small', { focusable: true, text: '', onSelect: () => sortMenu() });
+    panel.appendChild(h('div.panel-head', { 'data-group': '' }, [h('h2', { text: head }), speedBtn, sortBtn, filterBtn]));
     const sub = h('div.panel-sub');
     const barFill = h('i');
     panel.appendChild(sub);
@@ -386,7 +579,7 @@ function DetailsView(type, id, opts) {
       sub.textContent = srv + (pendingCount > 0 ? '  ·  ' + t('{n} addon(s) ainda carregando', { n: pendingCount }) : '  ·  ' + t('{n} fontes', { n: all.length }));
       barFill.style.width = Math.round(((srcs.length - pendingCount) / srcs.length) * 100) + '%';
       const g = groups.find((x) => x.addon.transportUrl === filter);
-      filterBtn.textContent = (g ? g.addon.manifest.name : t('Todos')) + ' ▾';
+      filterBtn.textContent = (g ? g.addon.manifest.name : t('Todos')) + ' ›';
     }
 
     function firstVisibleItem() {
@@ -421,21 +614,25 @@ function DetailsView(type, id, opts) {
     }
 
     // ---------- Medir velocidade ----------
-    // O PC mede a velocidade real de cada fonte torrent por até ~15 s, 3 de cada vez (cada torrent abre
-    // até 8 conexões; muitas juntas lotam a tabela de conexões da operadora e derrubam a internet da casa).
+    // O PC mede a velocidade real das fontes torrent mais promissoras, UMA de cada vez, por até ~18 s.
+    // Um torrent tenta conexões novas sem parar (a maioria das pessoas não responde); vários juntos passam do
+    // que a tabela de conexões (NAT) do modem/operadora aguenta e a internet da casa toda trava — e, com a
+    // rede travada, nenhuma fonte consegue pessoas. Um por vez fica igual a assistir: funciona.
     // A TV só pede pedacinhos espalhados do arquivo (512 KB): o PC baixa trechos de verdade sem a TV
-    // guardar o vídeo na memória. Fonte sem resposta em 8 s é descartada mais cedo.
-    const MEASURE_PARALLEL = 3;
-    const MEASURE_MAX = 30;
-    const MEASURE_MS = 15000;
-    const DEAD_MS = 8000;
+    // guardar o vídeo na memória. Fonte sem resposta em DEAD_MS é descartada mais cedo.
+    const MEASURE_PARALLEL = 1;
+    const MEASURE_MAX = 10;
+    const MEASURE_MS = 18000;
+    // Uma fonte boa pode levar ~10 s para achar a primeira pessoa (trackers + metadados): antes disso não é morta.
+    const DEAD_MS = 18000;
     const MAX_ITEM_MS = MEASURE_MS + 3000; // pior caso de uma fonte (tempo de medir + última leitura)
     let measuring = false;
     let stopRequested = false;
     const run = { total: 0, done: 0, spent: 0, inflight: [], queue: [], shownSecs: Infinity, timer: null };
 
     // ---------- Velocidades medidas (guardadas por 3 dias, sobrevivem a reiniciar a TV) ----------
-    const SPEED_KEY = 'speedCache';
+    // v3: as medições anteriores davam "sem resposta" falso (desistiam cedo ou mediam várias fontes juntas com a rede travada).
+    const SPEED_KEY = 'speedCache4';
     const SPEED_TTL = 3 * 24 * 3600 * 1000;
 
     function loadSpeeds() {
@@ -448,11 +645,11 @@ function DetailsView(type, id, opts) {
       return out;
     }
 
-    function saveSpeed(s, speed) {
+    function saveSpeed(s, speed, extra) {
       const key = server.streamKey(s);
       if (!key) return;
       const cache = loadSpeeds();
-      cache[key] = { s: speed, at: Date.now() };
+      cache[key] = Object.assign({ s: speed, at: Date.now() }, extra || {});
       // Limita o tamanho (localStorage da TV é pequeno): fica com as 400 mais recentes.
       const keys = Object.keys(cache).sort((a, b) => cache[b].at - cache[a].at);
       keys.slice(400).forEach((k) => delete cache[k]);
@@ -474,15 +671,52 @@ function DetailsView(type, id, opts) {
       items.forEach((el) => {
         const c = cache[server.streamKey(el.__stream)];
         if (!c) return;
-        el.__speed = c.s;
-        speedTag(el, el.__stream, { speed: c.s }, ago(Date.now() - c.at));
+        el.__speed = c.cached ? CACHED_SPEED : c.s;
+        speedTag(el, el.__stream, { speed: c.s, cached: c.cached }, ago(Date.now() - c.at));
+        if (c.audio) audioTag(el, c.audio);
         any = true;
       });
-      if (any) reorderByMeasured();
+      if (any) applySort();
     }
 
-    function pullChunk(url, offset) {
+    // Fontes que o PC já tem (em parte) no disco: tocam sem depender de achar pessoas no torrent.
+    function markOnPc(items) {
+      addons.pcCache().then((cache) => {
+        if (!alive || streamsVideo !== video || !cache) return;
+        let any = false;
+        items.forEach((el) => {
+          const key = server.streamKey(el.__stream);
+          const bytes = key && cache[key.split(':')[0]];
+          const old = el.querySelector('.s-onpc');
+          if (old) old.parentNode.removeChild(old);
+          if (!bytes) {
+            // O servidor apagou do cache (limite de 2 GB): tira a marca.
+            if (el.__onPc) any = true;
+            delete el.__onPc;
+            return;
+          }
+          el.__onPc = bytes;
+          const tags = el.querySelector('.s-tags');
+          const mb = bytes / (1024 * 1024);
+          let label = mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : Math.round(mb) + ' MB';
+          const size = streamText(el.__stream).match(/(\d+(?:[.,]\d+)?)\s*(GB|MB)\b/i);
+          if (size) {
+            const total = parseFloat(size[1].replace(',', '.')) * (size[2].toUpperCase() === 'GB' ? 1024 : 1);
+            if (total > 0) label += ' (' + Math.min(100, Math.round((100 * mb) / total)) + '%)';
+          }
+          if (tags) tags.insertBefore(h('span.s-tag.ok.s-onpc', { text: '💾 ' + t('No PC: {n}', { n: label }) }), tags.firstChild);
+          any = true;
+        });
+        if (any) applySort();
+      });
+    }
+
+    function pullChunk(url, offset, onBytes) {
       const x = new XMLHttpRequest();
+      x.onload = () => {
+        const n = x.response && x.response.byteLength;
+        if ((x.status === 200 || x.status === 206) && n && onBytes) onBytes(n);
+      };
       try {
         x.open('GET', url);
         x.setRequestHeader('Range', 'bytes=' + offset + '-' + (offset + 524287));
@@ -497,16 +731,18 @@ function DetailsView(type, id, opts) {
 
     function measureOne(s) {
       const seriesInfo = isSeries() ? { season: video.season, episode: video.episode } : null;
-      // Fonte morta não consegue nem ser aberta (o servidor espera os dados do torrent): desiste em DEAD_MS.
+      // Sem arquivo conhecido, o servidor só abre depois dos metadados: espera no máximo o tempo da medição.
       return server
-        .toPlayable(s, seriesInfo, { createTimeout: DEAD_MS })
+        .toPlayable(s, seriesInfo, { createTimeout: MEASURE_MS })
         .then((res) => {
           const url = res.url;
           let best = 0;
           let peers = 0;
           let got = 0;
+          let served = 0; // pedaços que o servidor entregou (baixados agora ou já no disco do PC)
           let i = 0;
-          let req = pullChunk(url, 0);
+          const onBytes = () => served++;
+          let req = pullChunk(url, 0, onBytes);
           return new Promise((resolve) => {
             const started = Date.now();
             let tick = null;
@@ -516,9 +752,20 @@ function DetailsView(type, id, opts) {
               done = true;
               clearInterval(tick);
               req.abort();
-              // Encerra o torrent medido: se o usuário escolher esta fonte, o player abre de novo.
-              server.removeTorrent(url);
-              resolve(result);
+              const end = () => {
+                // Encerra o torrent medido: se o usuário escolher esta fonte, o player abre de novo.
+                server.removeTorrent(url);
+                resolve(result);
+              };
+              if (!result || (!result.speed && !result.cached)) return end();
+              // Áudio real do arquivo (ffprobe no servidor): a bandeira do addon nem sempre é o áudio.
+              server
+                .tracks(url)
+                .then((tr) => {
+                  if (tr && tr.audio && tr.audio.length) result.audio = tr.audio.map((a) => String(a.lang || 'und').toLowerCase());
+                })
+                .catch(() => {})
+                .then(end);
             };
             tick = setInterval(() => {
               if (!alive || streamsVideo !== video || stopRequested) return finish(null);
@@ -529,16 +776,18 @@ function DetailsView(type, id, opts) {
                 got = Math.max(got, hs.downloaded);
               });
               const elapsed = Date.now() - started;
-              if (elapsed >= DEAD_MS && !peers && !got) return finish({ speed: 0, peers: 0 });
+              if (elapsed >= DEAD_MS && !peers && !got && !served) return finish({ speed: 0, peers: 0 });
               req.abort();
               i++;
-              req = pullChunk(url, i * 24 * 1024 * 1024);
+              req = pullChunk(url, i * 24 * 1024 * 1024, onBytes);
               if (elapsed >= MEASURE_MS) {
                 clearInterval(tick);
                 // Última leitura depois do tempo, para não perder a aceleração do final.
                 server.torrentHealth(url).then((hs) => {
                   if (hs) best = Math.max(best, hs.speed);
-                  finish({ speed: best, peers: Math.max(peers, hs ? hs.peers : 0) });
+                  // Entregou pedaços sem baixar nada: o vídeo já está no PC (ex.: fonte que você já assistiu).
+                  const cached = served >= 3 && best < 64 * 1024;
+                  finish({ speed: best, peers: Math.max(peers, hs ? hs.peers : 0), cached: cached });
                 });
               }
             }, 2500);
@@ -554,7 +803,22 @@ function DetailsView(type, id, opts) {
       if (tags) tags.insertBefore(h('span.s-tag.s-speed', { cls: cls || '', text: '⚡ ' + text }), tags.firstChild);
     }
 
+    const CACHED_SPEED = 1e9; // ordena "já no PC" acima de qualquer velocidade medida
+
+    function audioTag(el, langs) {
+      const short = { por: 'PT', pob: 'PT', pt: 'PT', eng: 'EN', en: 'EN', rus: 'RU', ru: 'RU', ukr: 'UK', spa: 'ES', fre: 'FR', fra: 'FR', ita: 'IT', ger: 'DE', deu: 'DE', jpn: 'JA', und: '?' };
+      const uniq = langs.map((l) => short[l] || l.toUpperCase()).filter((v, i, a) => a.indexOf(v) === i);
+      const has = (x) => uniq.indexOf(x) >= 0;
+      const onlyUnknown = uniq.every((x) => x === '?');
+      el.__audioFactor = has('PT') ? (prefersPt() ? 3 : 1.5) : has('EN') ? (prefersPt() ? 1 : 3) : onlyUnknown ? 1 : 0.2;
+      Array.prototype.slice.call(el.querySelectorAll('.s-audio')).forEach((x) => x.parentNode.removeChild(x));
+      const tags = el.querySelector('.s-tags');
+      const cls = has('PT') || has('EN') ? 'ok' : onlyUnknown ? '' : 'warn';
+      if (tags) tags.insertBefore(h('span.s-tag.s-audio', { cls: cls, text: t('Áudio: {l}', { l: uniq.join(', ') }) }), tags.children[1] || null);
+    }
+
     function speedTag(el, s, r, when) {
+      if (r.cached) return setSpeedTag(el, when ? t('já no PC') + ' · ' + when : t('já no PC'), 'ok');
       const mbpsVal = (r.speed * 8) / 1e6;
       const need = streamMbps(s);
       const ok = need ? mbpsVal >= need * 1.2 : mbpsVal >= 8;
@@ -562,21 +826,100 @@ function DetailsView(type, id, opts) {
       setSpeedTag(el, when ? label + ' · ' + when : label, ok ? 'ok' : 'warn');
     }
 
-    // Medidas no topo de cada grupo (mais rápida primeiro); o resto na ordem de antes.
-    function reorderByMeasured() {
+    // ---------- Ordenação da lista ----------
+    // Recomendado: já no PC e medidas no topo (velocidade × idioma do áudio), o resto por seeds ÷ peso do
+    // arquivo × idioma estimado. Os outros modos ordenam todas as fontes por um único critério.
+    const SORTS = [
+      { id: 'rec', label: t('Recomendado'), sub: t('No PC e medidas primeiro (velocidade × idioma), depois seeds') },
+      { id: 'speed', label: t('Velocidade medida'), sub: t('Mais rápida primeiro; não medidas no fim') },
+      { id: 'audio', label: t('Idioma do áudio'), sub: t('Português, depois inglês, depois outros') },
+      { id: 'seeds', label: t('Seeds'), sub: t('Mais pessoas compartilhando primeiro') },
+      { id: 'quality', label: t('Qualidade'), sub: t('4K, 1080p, 720p…') },
+      { id: 'size', label: t('Tamanho'), sub: t('Arquivo menor primeiro (mais fácil de tocar)') },
+    ];
+    let sortMode = store.get('sourcesSort', 'rec');
+    if (!SORTS.some((x) => x.id === sortMode)) sortMode = 'rec';
+
+    function sortLabel() {
+      sortBtn.textContent = t('Ordem: {m}', { m: SORTS.find((x) => x.id === sortMode).label }) + ' ›';
+    }
+    sortLabel();
+
+    function sortMenu() {
+      menu(
+        t('Ordenar fontes'),
+        SORTS.map((x) => ({ label: x.label, sub: x.sub, value: x.id, checked: x.id === sortMode })),
+        {
+          onPick: (v) => {
+            sortMode = v;
+            store.set('sourcesSort', v);
+            sortLabel();
+            applySort();
+            list.scrollTop = 0;
+            const first = firstVisibleItem();
+            if (first) nav.focus(first);
+          },
+        }
+      );
+    }
+
+    function audioRank(el) {
+      const f = el.__audioFactor || langFactor(el.__stream);
+      return f;
+    }
+    function qualityRank(el) {
+      const text = streamText(el.__stream);
+      if (/2160p|\b4k\b|uhd/i.test(text)) return 4;
+      if (/1080p/i.test(text)) return 3;
+      if (/720p/i.test(text)) return 2;
+      if (/480p|sd\b/i.test(text)) return 1;
+      return 0;
+    }
+    function measuredSpeed(el) {
+      if (typeof el.__speed === 'number') return el.__speed;
+      return el.__onPc ? CACHED_SPEED : -1;
+    }
+    const base = (el) => (typeof el.__base === 'number' ? el.__base : 9999);
+
+    function compare(a, b) {
+      switch (sortMode) {
+        case 'speed':
+          return measuredSpeed(b) - measuredSpeed(a) || base(a) - base(b);
+        case 'audio':
+          return audioRank(b) - audioRank(a) || base(a) - base(b);
+        case 'seeds':
+          return streamSeeds(b.__stream) - streamSeeds(a.__stream) || base(a) - base(b);
+        case 'quality':
+          return qualityRank(b) - qualityRank(a) || streamSeeds(b.__stream) - streamSeeds(a.__stream) || base(a) - base(b);
+        case 'size': {
+          const ma = streamMbps(a.__stream) || Infinity;
+          const mb = streamMbps(b.__stream) || Infinity;
+          return ma - mb || base(a) - base(b);
+        }
+        default: {
+          const known = (el) => typeof el.__speed === 'number' || el.__onPc;
+          const score = (el) => measuredSpeed(el) * audioRank(el);
+          if (known(a) !== known(b)) return known(a) ? -1 : 1;
+          if (known(a)) return score(b) - score(a);
+          return base(a) - base(b);
+        }
+      }
+    }
+
+    function applySort() {
       groups.forEach((g) => {
-        const els = Array.prototype.slice.call(g.el.querySelectorAll('.stream'));
-        const measured = els.filter((el) => typeof el.__speed === 'number').sort((a, b) => b.__speed - a.__speed);
-        measured
-          .slice()
-          .reverse()
-          .forEach((el) => g.el.insertBefore(el, g.el.firstChild));
+        Array.prototype.slice
+          .call(g.el.querySelectorAll('.stream'))
+          .sort(compare)
+          .forEach((el) => g.el.appendChild(el));
       });
-      all.sort((a, b) => speedOf(b) - speedOf(a));
+      // A lista de fontes do player segue a ordem da tela.
+      const order = Array.prototype.slice.call(list.querySelectorAll('.stream')).map((el) => el.__stream);
+      all.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     }
 
     // Tempo restante: o que falta de cada fonte em medição + as da fila (pela média das já medidas),
-    // dividido pelas 3 medições paralelas. Nunca sobe na tela (só desce), para não confundir.
+    // dividido pelas medições paralelas. Nunca sobe na tela (só desce), para não confundir.
     function measureProgress() {
       const now = Date.now();
       const left = run.total - run.done;
@@ -605,14 +948,16 @@ function DetailsView(type, id, opts) {
         .filter((el) => el.offsetParent !== null && !el.classList.contains('disabled') && el.__stream && server.needsServer(el.__stream));
       // Fonte que o addon já diz ter 0 seeds não é medida (não tem quem envie).
       candidates.filter((el) => streamSeeds(el.__stream) === 0).forEach((el) => setSpeedTag(el, t('0 seeds'), 'warn'));
-      // Mede só as MEASURE_MAX mais promissoras (mais seeds para o peso do arquivo): listas com 100+ fontes
-      // levariam 10 min, e as boas quase sempre estão entre as primeiras.
-      const queue = candidates
+      const ranked = candidates
         .filter((el) => streamSeeds(el.__stream) !== 0)
         .map((el, i) => ({ el: el, i: i, f: fluency(el.__stream) }))
-        .sort((a, b) => b.f - a.f || a.i - b.i)
-        .slice(0, MEASURE_MAX)
+        // Fontes já no PC entram sempre e primeiro; o resto pela fluidez estimada.
+        .sort((a, b) => (b.el.__onPc ? 1 : 0) - (a.el.__onPc ? 1 : 0) || b.f - a.f || a.i - b.i)
         .map((x) => x.el);
+      // Pula as já medidas (nesta tela ou nos últimos 3 dias): "Medir mais 10" continua de onde parou.
+      // Se tudo já foi medido, mede de novo do começo.
+      const pending = ranked.filter((el) => typeof el.__speed !== 'number');
+      const queue = (pending.length ? pending : ranked).slice(0, MEASURE_MAX);
       if (!queue.length) return toast(t('Nenhuma fonte torrent para medir.'));
       measuring = true;
       stopRequested = false;
@@ -641,10 +986,11 @@ function DetailsView(type, id, opts) {
           if (r) {
             run.done++;
             run.spent += Date.now() - t0;
-            el.__speed = r.speed;
+            el.__speed = r.cached ? CACHED_SPEED : r.speed;
             speedTag(el, el.__stream, r);
-            saveSpeed(el.__stream, r.speed);
-            reorderByMeasured();
+            if (r.audio) audioTag(el, r.audio);
+            saveSpeed(el.__stream, r.speed, { cached: !!r.cached, audio: r.audio || null });
+            applySort();
           }
           return worker();
         });
@@ -654,7 +1000,8 @@ function DetailsView(type, id, opts) {
       Promise.all(workers).then(() => {
         clearInterval(run.timer);
         measuring = false;
-        speedBtn.textContent = '⚡ ' + t('Medir velocidade');
+        const left = ranked.filter((el) => typeof el.__speed !== 'number').length;
+        speedBtn.textContent = '⚡ ' + (left ? t('Medir mais {n}', { n: Math.min(MEASURE_MAX, left) }) : t('Medir velocidade'));
         if (!alive || streamsVideo !== video) return;
         // Fontes que ficaram na fila (parou no meio) perdem a etiqueta.
         Array.prototype.slice.call(list.querySelectorAll('.stream')).forEach((el) => {
@@ -676,8 +1023,31 @@ function DetailsView(type, id, opts) {
       return el && typeof el.__speed === 'number' ? el.__speed : -1;
     }
 
+    refreshOnPc = () => markOnPc(Array.prototype.slice.call(list.querySelectorAll('.stream')));
+
+    // Já baixado no PC: toca direto do disco (sem torrent), no topo da lista.
+    downloads
+      .list()
+      .then(() => {
+        const it = downloads.readyFor(video.id);
+        if (!it || !alive || streamsVideo !== video) return;
+        const tagsTxt = [it.quality ? (it.quality === 2160 ? '4K' : it.quality + 'p') : '', it.audio && it.audio.length ? t('Áudio: {l}', { l: it.audio.map((a) => (a === 'und' ? '?' : a.toUpperCase())).join(', ') }) : '']
+          .filter(Boolean)
+          .join(' · ');
+        const s = { name: '✅ ' + t('Baixado no PC'), title: tagsTxt + '\n' + (it.source || ''), url: downloads.fileUrl(it) };
+        all.unshift(s);
+        const row = streamItem(s, video, serverOk, all);
+        list.insertBefore(row, list.firstChild);
+        if (focusFirst) nav.focus(row);
+      })
+      .catch(() => {});
+
     status();
-    (serverOk ? Promise.resolve() : server.check().then((r) => (serverOk = r.ok)))
+    (serverOk ? Promise.resolve() : server.check().then((r) => {
+      serverOk = r.ok;
+      // PC desligado: liga pelo Home Assistant em segundo plano (as fontes da lista aparecem já).
+      if (!r.ok && wake.isEnabled()) wake.ensureServer().then((ok) => { serverOk = ok; if (alive) status(); });
+    }))
       .then(() => {
         status();
         return addons.fetchStreams(meta.type, video.id, (addon, streams) => {
@@ -687,13 +1057,16 @@ function DetailsView(type, id, opts) {
           if (g) {
             g.done = true;
             g.count = streams.length;
-            const added = sortByFluency(streams).map((s) => {
+            const added = sortByFluency(streams).map((s, k) => {
               all.push(s);
               const el = streamItem(s, video, serverOk, all);
+              el.__base = k;
               g.el.appendChild(el);
               return el;
             });
             applySavedSpeeds(added);
+            markOnPc(added);
+            applySort();
           }
           // Mantém o foco na primeira fonte (a de maior prioridade) enquanto o usuário não mexer.
           if (focusFirst && (!autoFocused || nav.current() === autoFocused)) {
@@ -721,7 +1094,9 @@ function DetailsView(type, id, opts) {
     if (!playableType) tags.push(h('span.s-tag.warn', { text: t('Não suportado na TV') }));
     else if (needs) tags.push(h('span.s-tag', { cls: serverOk ? '' : 'warn', text: serverOk ? t('Torrent · via PC') : t('Torrent · precisa do PC') }));
     else tags.push(h('span.s-tag.ok', { text: t('Direto') }));
-    streamBadges(s).forEach((b) => tags.push(h('span.s-tag', { cls: b.warn ? 'warn' : '', text: b.t })));
+    streamBadges(s).forEach((b) =>
+      tags.push(h('span.s-tag', { cls: (b.warn ? 'warn' : b.ok ? 'ok' : '') + (b.audio ? ' s-audio' : ''), text: b.t }))
+    );
     const item = h(
       'div.stream',
       {
@@ -809,6 +1184,8 @@ function DetailsView(type, id, opts) {
     onShow: () => {
       if (meta && watchBtn) updateButtons();
       loadVisibleImages(panel, 300);
+      // Voltou do player: o que estava tocando agora está (em parte) no PC.
+      if (mode === 'streams' && refreshOnPc) refreshOnPc();
     },
     onBack: () => {
       if (mode === 'streams' && isSeries()) {

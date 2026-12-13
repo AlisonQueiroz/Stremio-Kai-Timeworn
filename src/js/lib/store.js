@@ -139,6 +139,7 @@ const DEFAULT_SETTINGS = {
   subtitlePosition: 'low',
   skipMode: 'prompt', // prompt | auto | off
   subtitlesAuto: true,
+  autoTranscode: false, // converter no PC sem perguntar quando a TV não toca o arquivo
   localAddons: [],
 };
 

@@ -61,32 +61,54 @@ Kai's AI plugins (SVP, VapourSynth, Anime4K) are left out because the TV can't h
 
 **Why can't the TV handle torrents by itself?** It has ~200 MB of free storage and ~180 MB of spare memory. A torrent needs room to store pieces of the video, and Stremio's engine needs a modern Node.js that webOS 3.x doesn't have. Trivial on a PC, impossible on the TV.
 
-### Always-on server on a Linux PC (optional)
+### Always-on server on a PC (optional)
 
-[`tools/pc-server/`](tools/pc-server/) has a setup that runs the Stremio server windowless and always on, on a Linux PC with the `stremio-service` package installed:
+[`tools/pc-server/`](tools/pc-server/) holds the PC side: the Stremio server running windowless and always on, with fixes for the TV, plus two optional services. One installer sets everything up.
 
-- `stremio-server.service`: a systemd user service that runs the package's server without opening the app.
-- `patch-server.sh`: before each start, it writes a copy of the package's `server.js` with two fixes for the TV. The copy is rebuilt on every start, so the fixes keep working after package updates.
-  - A paused HLS conversion survives for 1 h. The default drops it after 120 s, so resuming after a long pause failed.
-  - Subtitles are left out of `master.m3u8`. The webOS player freezes when seeking with many subtitle tracks, and the app already fetches subtitles itself.
+**You need:** a Linux PC with systemd (Fedora, Ubuntu, Debian…), on the same network as the TV, with `python3` (3.8+), `ffmpeg`, `curl` and the [`stremio-service`](https://www.stremio.com/downloads) package installed.
 
 ```sh
-mkdir -p ~/.stremio-server ~/.config/systemd/user
-cp tools/pc-server/patch-server.sh ~/.stremio-server/ && chmod +x ~/.stremio-server/patch-server.sh
-cp tools/pc-server/stremio-server.service ~/.config/systemd/user/
-systemctl --user daemon-reload && systemctl --user enable --now stremio-server
-loginctl enable-linger "$USER"   # keeps running with nobody logged in
+git clone https://github.com/creachec/Stremio-Kai-Timeworn.git
+cd Stremio-Kai-Timeworn
+tools/pc-server/install.sh
 ```
 
-The service expects the package in `/usr/share/stremio-service/` and `ffmpeg`/`ffprobe` in `/usr/bin/`. Adjust the paths if yours differ.
+Run it as your own user (not as root). It asks for the `sudo` password only for the system tweaks. To update, get the new version and run the installer again: changed files get a `.bak-<date>` copy before being replaced.
 
-**Limit connections per torrent to 8** (applies to any PC, with or without this service):
+At the end the installer shows the PC's IP. Enter that IP in the TV app under **Settings → Streaming server**, or use **Scan network** there. Reserve that IP for the PC in your router (static DHCP) so it doesn't change.
 
-```sh
-curl -X POST -H 'Content-Type: application/json' -d '{"btMaxConnections":8}' http://127.0.0.1:11470/settings
+What gets installed:
+
+| Service | Port | What it does |
+| --- | --- | --- |
+| `stremio-server` | 11470 | The Stremio server, with TV fixes applied on every start (they survive package updates): a paused conversion lasts 1 h, subtitles keep their accents, every embedded subtitle track shows up, and top-of-screen lines stay at the top. |
+| `kai-downloads` | 11481 | Downloads movies and shows to the PC to watch later. It has a page to request downloads from your phone (`http://PC-IP:11481/`), a "Downloaded on PC" addon for Stremio on PC and phone (`http://PC-IP:11481/manifest.json`), and adjusts each downloaded file so the TV plays it without conversion. |
+| `legendas-ia` | 11480 | Subtitle addon with AI translation (to Brazilian Portuguese). Installed only if [Ollama](https://ollama.com/) is on the PC (or with `--com-legendas`). |
+
+System tweaks (with `sudo`; skip with `--sem-sudo`):
+
+- **Torrent connection limit.** With Stremio's default, a torrent tries thousands of short connections, which fill the connection (NAT) table of the router or ISP, and the whole home internet slows down. The installer limits each torrent to 8 connections and, with `nftables`, holds new connections back inside the PC.
+- **Automatic shutdown.** If the PC was turned on remotely for a download and then sat unused for 30 min, it shuts down. If you turned it on yourself, never.
+- **Firewall.** Opens the ports above for the TV if `firewalld` or `ufw` is active.
+
+Other installer options: `--sem-downloads` (Stremio server only) and `--sem-legendas`. Optional `kai-downloads` settings (video folder, maximum space) live in `~/.config/kai-downloads.env`, which the installer creates with explanations.
+
+Logs: `journalctl --user -u stremio-server -u kai-downloads -f`.
+
+#### On Windows 10/11
+
+The Windows installer does the same: it downloads the official [Stremio Service](https://github.com/Stremio/stremio-service/releases) (checked by SHA256), applies the same TV fixes and installs the downloads service. Python and ffmpeg are installed with `winget` if missing. In PowerShell, from the project folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\pc-server\windows\install-windows.ps1
 ```
 
-With the default (55), a torrent keeps trying thousands of short connections to peers that don't answer. That fills the connection (NAT) table of the router or ISP, and the whole home internet slows down even with little bandwidth in use. With 8 the internet stays normal, and downloads are often faster.
+- Everything goes to `%LOCALAPPDATA%\StremioKai` and starts by itself when you **sign in to Windows** (scheduled task "Stremio Kai", no window). Unlike Linux, the server only runs while someone is signed in.
+- Windows asks for administrator permission once, to open the TV ports in the firewall (on **Private** networks only; if your network is set to Public, the TV can't find the PC).
+- If the PC goes to sleep, the TV loses the server. To never sleep on AC power: `powercfg /change standby-timeout-ac 0`.
+- Optional settings: `%LOCALAPPDATA%\StremioKai\dados\kai.env`. Logs: `%LOCALAPPDATA%\StremioKai\logs`.
+- Options: `-SemDownloads`, `-ComLegendas`, `-SemLegendas`, `-SemAdmin` (leaves the firewall alone) and `-Desinstalar` (keeps your videos and the `dados` folder).
+- Not available on Windows: the `nftables` connection limiter (the 8-connections-per-torrent limit still applies).
 
 ## Installing on the TV
 

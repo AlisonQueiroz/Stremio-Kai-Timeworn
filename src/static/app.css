@@ -76,6 +76,7 @@ body.oled .hero-shade-bottom { background: linear-gradient(to top, #000 0%, rgba
 .btn { display: -webkit-inline-flex; display: inline-flex; -webkit-align-items: center; align-items: center; height: 64px; padding: 0 34px; margin-right: 18px; border-radius: 32px; font-size: 24px; font-weight: 700; background: rgba(255,255,255,0.12); color: #fff; border: 3px solid transparent; white-space: nowrap; }
 .btn.primary { background: #fff; color: #120f1c; }
 .btn .ico { font-size: 26px; margin-right: 12px; }
+.btn .ico svg { display: inline-block; vertical-align: -4px; }
 .btn.focused { background: #7b5bf5; color: #fff; border-color: #c9bbff; -webkit-transform: scale(1.06); transform: scale(1.06); }
 .btn.small { height: 52px; padding: 0 24px; font-size: 21px; }
 
@@ -172,6 +173,9 @@ body.oled .details-shade { background: linear-gradient(to right, #000 25%, rgba(
 .player video { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; background: #000; }
 .subs { position: absolute; left: 160px; right: 160px; bottom: 56px; text-align: center; pointer-events: none; font-family: 'Nata Sans', 'Montserrat', sans-serif; font-size: 64px; font-weight: 700; line-height: 1.25; color: #fff; -webkit-transition: -webkit-transform 0.25s; transition: transform 0.25s; }
 .subs span { display: inline; white-space: pre-line; }
+.subs.subs-top { top: 56px; bottom: auto; }
+.subs.subs-top { z-index: 3; }
+.player.controls-on .subs.subs-top { -webkit-transform: translateY(150px); transform: translateY(150px); } /* abaixo do título do player */
 .subs.box span { background: rgba(0,0,0,0.75); padding: 2px 14px; border-radius: 6px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .player.controls-on .subs { -webkit-transform: translateY(-190px); transform: translateY(-190px); }
 .p-overlay { position: absolute; left: 0; top: 0; right: 0; bottom: 0; opacity: 0; -webkit-transition: opacity 0.25s; transition: opacity 0.25s; }
@@ -309,3 +313,14 @@ body.oled .details-shade { background: linear-gradient(to right, #000 25%, rgba(
 .modal-text .input { width: 100%; }
 .err-text { color: #ff8a8a; min-height: 34px; padding-bottom: 6px; font-size: 21px; }
 .wizard .input { width: 100%; margin-bottom: 14px; }
+
+/* Downloads no PC */
+.dl-wrap { padding: 10px 40px 120px; }
+.dl-title { font-size: 34px; margin: 10px 48px 6px; }
+.dl-disk { padding: 0 48px 20px; }
+.dl-list .stream { margin-left: 8px; margin-right: 8px; }
+.dl-section { margin: 26px 16px 12px; padding-bottom: 6px; font-size: 24px; font-weight: 800; color: #c9bbff; border-bottom: 2px solid rgba(157,133,255,0.35); }
+.dl-list .stream.dl-group { background: rgba(157,133,255,0.12); }
+.dl-list .stream.dl-group .s-title { font-weight: 700; color: #fff; }
+.dl-list .stream.dl-ep { margin-left: 64px; padding-top: 10px; padding-bottom: 10px; }
+.dl-list .stream.dl-ep .s-addon { width: 150px; font-size: 17px; }

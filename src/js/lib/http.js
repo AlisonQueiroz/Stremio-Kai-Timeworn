@@ -8,6 +8,9 @@ export function request(method, url, body, opts) {
     const xhr = new XMLHttpRequest();
     xhr.open(method, url, true);
     xhr.timeout = o.timeout || 20000;
+    // Texto sem charset no cabeçalho (ex.: "text/vtt" do servidor do Stremio): o Chromium 38 leria como Latin-1
+    // e "inúmeras" viraria "inÃºmeras". utf8: força a leitura em UTF-8.
+    if (o.utf8 && xhr.overrideMimeType) xhr.overrideMimeType('text/plain; charset=utf-8');
     if (body !== undefined && body !== null) xhr.setRequestHeader('Content-Type', 'application/json');
     if (o.headers) for (const k in o.headers) xhr.setRequestHeader(k, o.headers[k]);
     xhr.onload = () => {

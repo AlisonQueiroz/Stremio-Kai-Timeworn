@@ -7,3 +7,6 @@ release/
 .claude/
 .agents/
 skills-lock.json
+
+# Python
+__pycache__/

@@ -80,6 +80,7 @@ export const TABS = [
   { id: 'home', label: 'Início' },
   { id: 'search', label: 'Buscar' },
   { id: 'library', label: 'Biblioteca' },
+  { id: 'downloads', label: 'Downloads' },
   { id: 'calendar', label: 'Animes' },
   { id: 'settings', label: 'Ajustes' },
 ];

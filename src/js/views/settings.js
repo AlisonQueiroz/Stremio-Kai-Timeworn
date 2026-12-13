@@ -329,6 +329,12 @@ export function SettingsView() {
         render();
       }, toggle(s.subtitlesAuto))
     );
+    body.appendChild(
+      row(t('Converter no PC automaticamente'), t('Quando a TV não toca o arquivo direto: converte sem perguntar e só avisa'), '', () => {
+        store.saveSettings({ autoTranscode: !store.settings().autoTranscode });
+        render();
+      }, toggle(s.autoTranscode))
+    );
     const audName = (AUDIO_LANGS.find((x) => JSON.stringify(x.value) === JSON.stringify(s.audioLangs)) || AUDIO_LANGS[0]).label;
     body.appendChild(
       row(t('Áudio preferido'), t('Precisa do servidor do PC para ler as faixas'), t(audName), () =>

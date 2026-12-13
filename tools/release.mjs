@@ -20,6 +20,7 @@ const ipkName = `${appinfo.id}_${appinfo.version}_all.ipk`;
 const env = { ...process.env };
 delete env.KAI_DEVLOG;
 delete env.KAI_TMDB;
+delete env.KAI_WAKE_URL;
 delete env.KAI_MDBLIST;
 
 fs.rmSync(out, { recursive: true, force: true });

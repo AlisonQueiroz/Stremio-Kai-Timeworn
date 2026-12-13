@@ -1,0 +1,13 @@
+[Unit]
+Description=Kai Downloads - baixa filmes no PC para assistir depois na TV (Stremio Kai Timeworn)
+After=network-online.target stremio-server.service
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.stremio-server/kai-downloads/kai_downloads.py
+Environment=KAI_DL_LIMIT_GB=200
+# Segredos do addon pela internet (KAI_DL_PUBLIC_BASE, KAI_DL_SIGN_KEY): arquivo local, fora do repositório.
+EnvironmentFile=-%h/.config/kai-downloads.env
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

@@ -4,6 +4,7 @@ import * as stremio from './stremio.js';
 import * as store from '../lib/store.js';
 import { log } from '../lib/log.js';
 import { t } from '../lib/i18n.js';
+import * as server from './server.js';
 
 export const CINEMETA = 'https://v3-cinemeta.strem.io/manifest.json';
 export const OPENSUBTITLES = 'https://opensubtitles-v3.strem.io/manifest.json';
@@ -71,8 +72,35 @@ function resourceMatch(addon, resource, type, id) {
   return false;
 }
 
+// Addon "Legendas PT-BR (IA no PC)" (tools/pc-server/legendas-ia): roda no mesmo PC do servidor do Stremio,
+// na porta 11480. Achado sozinho, sem instalar nada na conta.
+const PC_SUBS_PORT = 11480;
+let pcSubs = null;
+let pcSubsCheckedAt = 0;
+
+export function discoverPcSubtitles() {
+  // baseUrl() normaliza o endereço salvo ("192.168.68.121", "192.168.68.121:11470", "http://...").
+  const m = server.baseUrl().match(/^(https?:\/\/[^/:]+)/);
+  if (!m || Date.now() - pcSubsCheckedAt < 5 * 60 * 1000) return Promise.resolve(pcSubs);
+  pcSubsCheckedAt = Date.now();
+  const u = m[1].replace(/^https:/, 'http:') + ':' + PC_SUBS_PORT + '/manifest.json';
+  return getJSON(u, { timeout: 2000, quiet: true })
+    .then((manifest) => (pcSubs = normalize([{ transportUrl: u, manifest: manifest }])[0] || null))
+    .catch(() => (pcSubs = null));
+}
+
+// Fontes já (em parte) baixadas no PC: { infoHash: bytes }. Vem do mesmo serviço do PC (porta 11480).
+export function pcCache() {
+  return discoverPcSubtitles().then((a) => (a ? getJSON(a.base + '/cache.json', { timeout: 3000, quiet: true }).catch(() => ({})) : {}));
+}
+
+export function isPcSubtitle(sub) {
+  return !!(sub && typeof sub.url === 'string' && new RegExp(':' + PC_SUBS_PORT + '/sub/').test(sub.url));
+}
+
 export function withResource(resource, type, id) {
-  return list().filter((a) => resourceMatch(a, resource, type, id));
+  const all = resource === 'subtitles' && pcSubs ? list().concat([pcSubs]) : list();
+  return all.filter((a) => resourceMatch(a, resource, type, id));
 }
 
 function url(addon, resource, type, id, extra) {
@@ -162,13 +190,35 @@ export function fetchStreams(type, id, onAddon) {
   ).then((all) => all.reduce((acc, x) => acc.concat(x), []));
 }
 
+// Cada addon de legenda escreve o idioma de um jeito (SubDL: "BR_PT"/"Brazillian Portuguese", SubSource:
+// "brazilian_portuguese", outros: "pt-BR", "Portuguese"...). Normaliza para os códigos ISO 639-2 do Stremio,
+// senão a legenda não é reconhecida como pt-BR e vai para o fim da lista (que é cortada em 60).
+const LANG_ALIASES = [
+  [/^(pob|pb|ptbr|pt[-_ ]?br|br[-_ ]?pt)$|brazil+ian|brasil/i, 'pob'],
+  [/^(por|pt|pt[-_ ]?pt|portuguese|portugu[eê]s)$/i, 'por'],
+  [/^(eng|en|english|en[-_ ]?(us|gb))$/i, 'eng'],
+  [/^(spa|es|spanish|espa[nñ]ol|es[-_ ]?(es|mx|419))$|latin/i, 'spa'],
+  [/^(fre|fra|fr|french)$/i, 'fre'],
+  [/^(ita|it|italian)$/i, 'ita'],
+  [/^(ger|deu|de|german)$/i, 'ger'],
+];
+
+export function normalizeLang(code) {
+  const c = String(code || '').trim();
+  for (let i = 0; i < LANG_ALIASES.length; i++) if (LANG_ALIASES[i][0].test(c)) return LANG_ALIASES[i][1];
+  return c;
+}
+
 // onAddon(lista) é chamado a cada addon que responde, para não esperar o mais lento.
 export function fetchSubtitles(type, id, extra, onAddon) {
-  const sources = withResource('subtitles', type, id);
+  return discoverPcSubtitles().then(() => fetchSubtitlesFrom(withResource('subtitles', type, id), type, id, extra, onAddon));
+}
+
+function fetchSubtitlesFrom(sources, type, id, extra, onAddon) {
   return Promise.all(
     sources.map((a) =>
       getJSON(url(a, 'subtitles', type, id, extra), { timeout: 15000 })
-        .then((r) => ((r && r.subtitles) || []).map((s) => Object.assign({ addon: a.manifest.name }, s)))
+        .then((r) => ((r && r.subtitles) || []).map((s) => Object.assign({ addon: a.manifest.name }, s, { lang: normalizeLang(s.lang) })))
         .catch(() => [])
         .then((list) => {
           if (onAddon) onAddon(list);

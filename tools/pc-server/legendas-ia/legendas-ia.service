@@ -1,0 +1,13 @@
+[Unit]
+Description=Legendas PT-BR (IA no PC) - addon de legendas do Stremio traduzidas com Ollama
+After=network-online.target ollama.service
+Wants=ollama.service
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.stremio-server/legendas-ia/legendas_ia.py
+Environment=LEGENDAS_IA_MODEL=gemma3:4b
+Environment=LEGENDAS_IA_REFINE_MODEL=gemma3:12b
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

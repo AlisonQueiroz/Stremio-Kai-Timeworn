@@ -6,8 +6,9 @@ import { luna, hasLuna, closeHeavyBackgroundApps } from '../lib/luna.js';
 import * as subs from '../lib/subs.js';
 import * as substyle from '../lib/substyle.js';
 import * as store from '../lib/store.js';
+import * as downloads from '../api/downloads.js';
 import { log } from '../lib/log.js';
-import { getText } from '../lib/http.js';
+import { getText, getJSON } from '../lib/http.js';
 import * as server from '../api/server.js';
 import * as addons from '../api/addons.js';
 import * as stremio from '../api/stremio.js';
@@ -48,6 +49,7 @@ function PlayerView(opts) {
 
   const videoEl = h('video', { preload: 'auto' });
   const subsEl = h('div.subs');
+  const subsTopEl = h('div.subs.subs-top'); // falas que o fansub/legenda manda para o topo
   const titleEl = h('div.p-title');
   const clockEl = h('div.p-clock');
   const posEl = h('div.pos');
@@ -57,12 +59,16 @@ function PlayerView(opts) {
   const bar = h('div.p-bar', { focusable: true, onSelect: () => togglePlay() }, [bufEl, posEl, knobEl, seekLabel]);
   const curTimeEl = h('span');
   const durEl = h('span');
+  // Ícones em SVG: a fonte da TV não tem alguns símbolos Unicode (⏭ virava um retângulo).
+  const ICON_NEXT = '<span class="ico"><svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M4 5l10 7-10 7V5zm11 0h3v14h-3V5z"/></svg></span>';
+  const ICON_SPEED = '<span class="ico"><svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M12 4a10 10 0 0 0-8.66 15h17.32A10 10 0 0 0 12 4zm0 2a8 8 0 0 1 7.4 11H4.6A8 8 0 0 1 12 6zm4.24 2.76l-5.3 4.24a1.5 1.5 0 1 0 2.12 2.12z"/></svg></span>';
   const playBtn = h('div.btn', { focusable: true, onSelect: () => togglePlay() });
   const audioBtn = h('div.btn', { focusable: true, html: '<span class="ico">♫</span>' + t('Áudio'), onSelect: () => audioMenu() });
   const subsBtn = h('div.btn', { focusable: true, html: '<span class="ico">≡</span>' + t('Legendas'), onSelect: () => subsMenu() });
   const srcBtn = h('div.btn', { focusable: true, html: '<span class="ico">⇄</span>' + t('Fontes'), onSelect: () => sourcesMenu() });
-  const nextBtn = h('div.btn', { focusable: true, html: '<span class="ico">⏭</span>' + t('Próximo'), onSelect: () => playNext() });
-  const buttons = h('div.p-buttons', { 'data-group': '' }, [playBtn, audioBtn, subsBtn, srcBtn, nextBtn]);
+  const speedBtn = h('div.btn', { focusable: true, onSelect: () => speedMenu() });
+  const nextBtn = h('div.btn', { focusable: true, html: ICON_NEXT + t('Próximo'), onSelect: () => playNext() });
+  const buttons = h('div.p-buttons', { 'data-group': '' }, [playBtn, audioBtn, subsBtn, srcBtn, speedBtn, nextBtn]);
   const spinner = h('div.p-center', null, h('div.spinner'));
   const msgEl = h('div.p-msg');
   const skipFill = h('i');
@@ -72,10 +78,15 @@ function PlayerView(opts) {
     h('div.p-top', null, [titleEl, clockEl]),
     h('div.p-bottom', null, [bar, h('div.p-times', null, [curTimeEl, h('div.spacer'), durEl]), buttons]),
   ]);
-  const el = h('div.view.player', null, [videoEl, subsEl, overlay, skipBox, spinner, msgEl]);
+  const el = h('div.view.player', null, [videoEl, subsEl, subsTopEl, overlay, skipBox, spinner, msgEl]);
 
-  const renderer = subs.Renderer(subsEl);
-  substyle.apply(subsEl, settings);
+  const renderer = subs.Renderer(subsEl, subsTopEl);
+  applySubStyle(settings);
+  function applySubStyle(s) {
+    substyle.apply(subsEl, s);
+    substyle.apply(subsTopEl, s);
+    subsTopEl.style.bottom = 'auto';
+  }
 
   let alive = true;
   let controlsOn = false;
@@ -97,6 +108,46 @@ function PlayerView(opts) {
   let currentSub = { kind: 'off' };
   let currentAudio = null;
   let triedTranscode = false;
+
+  // Arquivos que a TV já não conseguiu tocar direto: com a conversão automática ligada, a próxima vez já
+  // começa convertendo (sem esperar ~20 s a tentativa direta falhar).
+  const DIRECT_FAIL_KEY = 'directFail';
+  function directFailed(url) {
+    return (store.get(DIRECT_FAIL_KEY, []) || []).indexOf(url) >= 0;
+  }
+  function rememberDirectFail(url) {
+    const list = (store.get(DIRECT_FAIL_KEY, []) || []).filter((u) => u !== url);
+    list.push(url);
+    store.set(DIRECT_FAIL_KEY, list.slice(-200));
+  }
+  // Formatos que o player da TV não decodifica (vêm do /tracks do servidor: "OPUS", "DTS", "V_AV1"...).
+  const TV_BAD_AUDIO = /OPUS|DTS|TRUEHD|MLP|FLAC|VORBIS/i;
+  const TV_BAD_VIDEO = /AV1/i;
+  // Arquivo do Kai Downloads: o serviço já sabe se a TV toca direto (tv_direct), sem precisar testar.
+  function downloadItemFor(url) {
+    const m = String(url || '').match(/:11481\/files\/([0-9a-f]{16})/);
+    if (!m) return Promise.resolve(null);
+    const pick = (r) => ((r && r.items) || []).filter((x) => x.key === m[1])[0] || null;
+    const c = downloads.cached();
+    return c ? Promise.resolve(pick(c)) : downloads.list().then(pick, () => null);
+  }
+  // Torrent/link: lê as faixas (até 4 s) e diz o que a TV não toca, para já começar convertendo.
+  function incompatibleTrack(url) {
+    const probe = server.tracks(url).then((tr) => {
+      if (!tr) return null;
+      const a = tr.audio[0];
+      const v = tr.video[0];
+      if (v && TV_BAD_VIDEO.test(v.codec || '')) return 'vídeo ' + String(v.codec).replace(/^V_/, '');
+      if (a && TV_BAD_AUDIO.test(a.codec || '')) return 'áudio ' + String(a.codec).replace(/^A_/, '');
+      return null;
+    }, () => null);
+    return Promise.race([probe, new Promise((r) => setTimeout(() => r(null), 4000))]);
+  }
+
+  function autoTranscode(reason) {
+    toast(reason || t('A TV não toca este arquivo direto: convertendo no PC…'), 5000);
+    transcode();
+  }
   let hlsRetries = 0;
   let pausedAt = 0;
   let healthTimer = null;
@@ -119,6 +170,8 @@ function PlayerView(opts) {
   // ---------- Carregamento ----------
   function start() {
     clearInterval(healthTimer);
+    if (problemMenu) problemMenu.close();
+    sourceIssue = false; // fonte nova: diagnóstico novo
     const previousUrl = viaServer ? mediaUrl : '';
     setTitle();
     showSpinner(true);
@@ -145,7 +198,25 @@ function PlayerView(opts) {
         // faziam a TV abrir o stream duas vezes.
         hasPlayed = false;
         videoEl.autoplay = true;
-        videoEl.src = mediaUrl;
+        const forUrl = mediaUrl;
+        const auto = store.settings().autoTranscode && server.isAvailable();
+        const startDirect = () => {
+          if (alive && forUrl === mediaUrl) videoEl.src = mediaUrl;
+        };
+        downloadItemFor(mediaUrl).then((dl) => {
+          if (!alive || forUrl !== mediaUrl) return;
+          if (dl && dl.tv_direct === true) return startDirect(); // o PC já deixou o áudio no formato da TV
+          if (auto && (directFailed(mediaUrl) || (dl && dl.tv_direct === false))) {
+            return autoTranscode(t('Convertendo no PC (a TV não toca este arquivo direto)…'));
+          }
+          if (!auto || dl) return startDirect();
+          incompatibleTrack(mediaUrl).then((bad) => {
+            if (!alive || forUrl !== mediaUrl) return;
+            if (!bad) return startDirect();
+            rememberDirectFail(mediaUrl);
+            autoTranscode(t('Convertendo no PC ({x} não toca na TV)…', { x: bad }));
+          });
+        });
         watchTorrentHealth(DEAD_SOURCE_MS);
         freeBackgroundMemory();
         loadSubtitles();
@@ -177,9 +248,11 @@ function PlayerView(opts) {
     return tracksPromise;
   }
 
+  let subsDone = false;
   function loadSubtitles() {
     const forVideo = video;
     addonSubs = null;
+    subsDone = false;
     addons
       .fetchSubtitles(meta.type, video.id, {}, (list) => {
         if (!alive || forVideo !== video) return;
@@ -188,6 +261,11 @@ function PlayerView(opts) {
       })
       .catch(() => {
         if (!addonSubs) addonSubs = [];
+      })
+      .then(() => {
+        if (!alive || forVideo !== video) return;
+        subsDone = true;
+        autoPick();
       });
   }
 
@@ -259,7 +337,10 @@ function PlayerView(opts) {
       if (pick.kind === 'off' || (pick.kind === 'embedded' && server.isAvailable())) {
         autoDone.sub = true;
       } else if (pick.kind === 'addon' && addonSubs) {
-        const s = addonSubs.find((x) => String(x.lang).toLowerCase() === String(pick.lang).toLowerCase());
+        // Mesmo idioma; entre elas, a do mesmo tipo (IA do PC ou feita por pessoas) e do mesmo addon.
+        const same = addonSubs.filter((x) => String(x.lang).toLowerCase() === String(pick.lang).toLowerCase());
+        const kindOk = (x) => pick.ia === undefined || addons.isPcSubtitle(x) === !!pick.ia;
+        const s = same.find((x) => kindOk(x) && (!pick.addon || x.addon === pick.addon)) || same.find(kindOk) || (subsDone ? same[0] : null); // addon lento: espera todos responderem
         if (s) {
           autoDone.sub = true;
           selectAddonSub(s, true);
@@ -275,11 +356,23 @@ function PlayerView(opts) {
       }
     }
     if (autoDone.sub || !settings.subtitlesAuto || !prefSubs.length || !addonSubs) return;
+    // Ordem: idioma preferido feito por pessoas > o mesmo idioma traduzido por IA no PC > próximo idioma.
+    // Enquanto algum addon não respondeu, só escolhe o 1º idioma (feito por pessoas): um addon lento pode
+    // ter pt-BR e a escolha cairia antes em pt-PT.
     for (let p = 0; p < prefSubs.length; p++) {
-      const s = addonSubs.find((x) => String(x.lang).toLowerCase() === prefSubs[p]);
+      const same = addonSubs.filter((x) => String(x.lang).toLowerCase() === prefSubs[p]);
+      const human = same.find((x) => !addons.isPcSubtitle(x));
+      const ia = same.find((x) => addons.isPcSubtitle(x));
+      const s = human || (subsDone ? ia : null);
       if (s) {
         autoDone.sub = true;
         selectAddonSub(s, true);
+        return;
+      }
+      if (!subsDone) return;
+      if (ia) {
+        autoDone.sub = true;
+        selectAddonSub(ia, true);
         return;
       }
     }
@@ -307,7 +400,56 @@ function PlayerView(opts) {
     updateTimes();
     loadSegments();
   });
+  // ---------- Velocidade ----------
+  const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+  let playRate = 1;
+  const rateLabel = (r) => String(r).replace('.', ',') + '×';
+  function updateSpeedBtn() {
+    speedBtn.innerHTML = ICON_SPEED + (playRate === 1 ? t('Velocidade') : t('Velocidade') + ' ' + rateLabel(playRate));
+  }
+  // No webOS, video.playbackRate tira o som; o serviço de mídia da TV (setPlayRate com audioOutput) mantém o
+  // áudio. Limitação do player da TV: cada troca recomeça do quadro-chave anterior (alguns segundos antes).
+  let appliedRate = 1;
+  let appliedMedia = null;
+  function applyRate() {
+    const id = mediaId();
+    if (hasLuna() && id) {
+      if (appliedRate === playRate && appliedMedia === id) return;
+      appliedRate = playRate;
+      appliedMedia = id;
+      luna('luna://com.webos.media', 'setPlayRate', { mediaId: id, playRate: playRate, audioOutput: true }).catch((e) => {
+        log.warn('setPlayRate falhou: ' + e.message);
+        appliedRate = 1;
+        appliedMedia = null;
+      });
+      return;
+    }
+    try {
+      videoEl.defaultPlaybackRate = playRate;
+      if (videoEl.playbackRate !== playRate) videoEl.playbackRate = playRate;
+    } catch (e) {
+      /* fonte sem suporte */
+    }
+  }
+  function speedMenu() {
+    menu(
+      t('Velocidade'),
+      SPEEDS.map((r) => ({ label: r === 1 ? t('Normal (1×)') : rateLabel(r), value: r, checked: r === playRate })),
+      {
+        onPick: (r) => {
+          playRate = r;
+          applyRate();
+          updateSpeedBtn();
+          toast(r === 1 ? t('Velocidade normal') : t('Velocidade: {x}', { x: rateLabel(r) }));
+        },
+      }
+    );
+  }
+  updateSpeedBtn();
+  videoEl.addEventListener('loadedmetadata', applyRate);
+
   videoEl.addEventListener('playing', () => {
+    applyRate();
     if (!hasPlayed) {
       scheduleAudioPick();
     }
@@ -352,6 +494,21 @@ function PlayerView(opts) {
     const err = videoEl.error;
     log.warn('Erro de vídeo', err && err.code, mediaUrl);
     if (!alive) return;
+    // Já avisou que o problema é a fonte (morta/lenta): o erro do vídeo é consequência, não formato.
+    if (problemKind === 'dead' || problemKind === 'slow') return;
+    // Avisou antes e o usuário fechou o aviso para esperar: o diagnóstico continua valendo até trocar de fonte.
+    // Mostra de novo o aviso de fonte lenta (com a velocidade de agora), não a conversão no PC.
+    if (sourceIssue) {
+      const pos = videoEl.currentTime || lastT || 0;
+      server.torrentHealth(mediaUrl).then((hs) => {
+        if (!alive) return;
+        const dur = videoEl.duration;
+        const need = hs && hs.fileLength && isFinite(dur) && dur > 0 ? hs.fileLength / dur : 0;
+        if (hs && hs.downloaded === 0) deadSource(hs.peers);
+        else slowSource(pos, hs ? hs.speed : 0, need);
+      });
+      return;
+    }
     if (isTranscoding() && hasPlayed && hlsRetries < 2) {
       hlsRetries++;
       log.info('Erro na conversão; abrindo sessão nova (' + hlsRetries + ')');
@@ -360,6 +517,8 @@ function PlayerView(opts) {
     }
     const codecFail = () => {
       if (!triedTranscode && server.isAvailable()) {
+        rememberDirectFail(mediaUrl);
+        if (store.settings().autoTranscode) return autoTranscode();
         fail(t('A TV não conseguiu tocar este arquivo diretamente.'), true);
       } else fail(t('A TV não conseguiu tocar este arquivo (formato ou codec não suportado).'));
     };
@@ -414,6 +573,7 @@ function PlayerView(opts) {
   }
 
   function deadSource(peers) {
+    sourceIssue = true;
     clearInterval(healthTimer);
     log.info('Fonte sem dados', 'peers=' + peers, mediaUrl);
     // Solta o player da TV na hora: ficar tentando abrir o stream pesa na memória da TV.
@@ -426,7 +586,7 @@ function PlayerView(opts) {
     const box = h('div', null, [text, h('small', { text: t('Escolha outra fonte, de preferência com mais seeds.') })]);
     clear(msgEl);
     msgEl.appendChild(box);
-    menu(
+    problem('dead',
       t('Fonte indisponível'),
       [
         { label: t('Escolher outra fonte'), value: 'src', checked: true },
@@ -493,7 +653,7 @@ function PlayerView(opts) {
         doSkip();
         return;
       }
-      skipBtn.innerHTML = '<span class="ico">⏭</span>' + segLabel(seg);
+      skipBtn.innerHTML = ICON_NEXT + segLabel(seg);
       skipBox.classList.add('show');
       if (controlsOn) nav.focus(skipBtn, { noScroll: true });
     }
@@ -573,7 +733,7 @@ function PlayerView(opts) {
 
   function stuckMenu(pos) {
     showSpinner(false);
-    menu(
+    problem('stuck',
       t('O vídeo parou de carregar'),
       [
         { label: t('Tentar de novo'), sub: t('Reabre o vídeo em {time}', { time: fmtTime(pos) }), value: 'retry', checked: true },
@@ -651,6 +811,7 @@ function PlayerView(opts) {
   }
 
   function slowSource(pos, speed, need) {
+    sourceIssue = true;
     showSpinner(false);
     try {
       videoEl.pause();
@@ -663,7 +824,7 @@ function PlayerView(opts) {
     ]);
     clear(msgEl);
     msgEl.appendChild(box);
-    menu(
+    problem('slow',
       t('Fonte lenta demais'),
       [
         { label: t('Escolher outra fonte'), value: 'src', checked: true },
@@ -745,6 +906,25 @@ function PlayerView(opts) {
     }, 300);
   }
 
+  // Um aviso de problema por vez: um novo fecha o anterior (antes o "Converter no PC" abria por cima
+  // do "Fonte lenta demais", porque o erro do vídeo chegava depois do aviso de fonte).
+  let problemMenu = null;
+  let problemKind = '';
+  let sourceIssue = false; // já detectou fonte morta/lenta nesta fonte (vale mesmo depois de fechar o aviso)
+  function problem(kind, title, options, cfg) {
+    if (problemMenu) problemMenu.close();
+    const c = Object.assign({}, cfg);
+    const onClose = c.onClose;
+    c.onClose = () => {
+      problemMenu = null;
+      problemKind = '';
+      if (onClose) onClose();
+    };
+    problemKind = kind;
+    problemMenu = menu(title, options, c);
+    return problemMenu;
+  }
+
   function fail(text, offerTranscode) {
     showSpinner(false);
     const box = h('div', null, [text, h('small', { text: t('Tente outra fonte (de preferência MP4/MKV com H.264 ou HEVC e áudio AAC/AC3).') })]);
@@ -753,11 +933,17 @@ function PlayerView(opts) {
     const opts2 = [{ label: t('Escolher outra fonte'), value: 'src' }];
     if (offerTranscode) opts2.unshift({ label: t('Converter no PC (experimental)'), sub: t('O servidor converte para HLS que a TV aceita'), value: 'hls' });
     opts2.push({ label: t('Voltar'), value: 'back' });
-    menu(t('Problema na reprodução'), opts2, {
+    problem('codec', t('Problema na reprodução'), opts2, {
       center: true,
       onPick: (v) => {
-        if (v === 'hls') transcode();
-        else if (v === 'src') sourcesMenu();
+        if (v === 'hls') {
+          // Escolheu converter: daqui em diante converte sozinho (dá para desligar em Ajustes).
+          if (!store.settings().autoTranscode) {
+            store.saveSettings({ autoTranscode: true });
+            toast(t('Daqui em diante o PC converte sozinho quando precisar. Dá para desligar em Ajustes.'), 6000);
+          }
+          transcode();
+        } else if (v === 'src') sourcesMenu();
         else router.pop();
       },
     });
@@ -928,7 +1114,10 @@ function PlayerView(opts) {
     renderer.clear();
     server.streamProgress(mediaUrl).then((p) => {
       if (!alive) return;
+      // Inteiro no PC: extrai a faixa. Torrent ainda baixando: trechos de 10 s perto do ponto que toca (em ASS,
+      // com posição das falas), pelo Kai Downloads; sem ele, o player da TV desenha (sem posição).
       if (p !== null && p >= 0.999) extractedSub(index);
+      else if (downloads.base()) extractedSub(index);
       else nativeEmbeddedSub(index);
     });
   }
@@ -937,31 +1126,62 @@ function PlayerView(opts) {
     nativeSubsOff();
     const cs = { kind: 'embedded', index: index, extracted: true, sid: 'kai' + Math.random().toString(36).slice(2), segs: {}, cues: [], busy: false };
     currentSub = cs;
+    const dl = String(mediaUrl || '').match(/^(https?:\/\/[^/]+:11481)\/files\/([0-9a-f]{16})/);
+    if (dl) {
+      // Arquivo do Kai Downloads: a faixa inteira no formato original (ASS), com posição de cada fala.
+      cs.full = true;
+      getText(dl[1] + '/track/' + dl[2] + '/' + index + '.ass', { timeout: 120000, quiet: true, utf8: true })
+        .then((txt) => {
+          if (currentSub !== cs) return;
+          cs.cues = subs.parse(txt);
+          renderer.set(cs.cues);
+          renderer.update(videoEl.currentTime);
+        })
+        .catch(() => {
+          if (currentSub !== cs) return;
+          cs.full = false; // serviço antigo/sem a faixa: cai nos blocos VTT do servidor
+          ensureSegments();
+        });
+      return;
+    }
+    cs.fails = 0;
+    cs.assSeg = !!downloads.base(); // trechos em ASS (com posição); senão os blocos VTT do servidor do Stremio
     ensureSegments();
   }
 
   function ensureSegments() {
     const cs = currentSub;
-    if (!cs.extracted || cs.busy || !alive) return;
+    if (!cs.extracted || cs.full || cs.busy || !alive) return;
     const n = Math.floor(videoEl.currentTime / 10) + 1;
     const k = !cs.segs[n] ? n : !cs.segs[n + 1] ? n + 1 : 0;
     if (!k) return;
     cs.segs[k] = 'loading';
     cs.busy = true; // um bloco por vez
-    const url = server.baseUrl() + 'hlsv2/' + cs.sid + '/subtitle' + cs.index + '/segment' + k + '.vtt?mediaURL=' + encodeURIComponent(mediaUrl);
-    getText(url, { timeout: 30000, quiet: true })
+    const url = cs.assSeg
+      ? downloads.base() + '/track-seg.ass?u=' + encodeURIComponent(mediaUrl) + '&n=' + cs.index + '&t=' + (k - 1) * 10 + '&d=10'
+      : server.baseUrl() + 'hlsv2/' + cs.sid + '/subtitle' + cs.index + '/segment' + k + '.vtt?mediaURL=' + encodeURIComponent(mediaUrl);
+    getText(url, { timeout: 30000, quiet: true, utf8: true })
       .then((txt) => {
         if (currentSub !== cs) return;
+        cs.fails = 0;
+        const key = (c) => c.start + '|' + (c.top ? 'T' : 'B') + '|' + c.text;
         const seen = {};
-        cs.cues.forEach((c) => (seen[c.start + '|' + c.text] = true));
+        cs.cues.forEach((c) => (seen[key(c)] = true));
         subs.parse(txt).forEach((c) => {
-          if (!seen[c.start + '|' + c.text]) cs.cues.push(c);
+          if (!seen[key(c)]) cs.cues.push(c);
         });
         cs.cues.sort((a, b) => a.start - b.start);
         renderer.set(cs.cues);
         renderer.update(videoEl.currentTime);
       })
-      .catch(() => delete cs.segs[k])
+      .catch(() => {
+        delete cs.segs[k];
+        // Kai Downloads sem responder: volta para os blocos VTT do servidor do Stremio.
+        if (cs.assSeg && ++cs.fails >= 2) {
+          log.info('Trechos ASS falharam; usando os blocos VTT do servidor');
+          cs.assSeg = false;
+        }
+      })
       .then(() => (cs.busy = false));
   }
 
@@ -988,17 +1208,53 @@ function PlayerView(opts) {
     }
   }
 
+  let iaTimer = null;
   function selectAddonSub(s, silent) {
     disableEmbeddedSubs();
-    currentSub = { kind: 'addon', id: s.id || s.url };
-    subs
-      .load(s.url, server.subtitlesProxy(s.url))
-      .then((cues) => {
-        if (!alive || currentSub.id !== (s.id || s.url)) return;
-        renderer.set(cues);
-        if (!silent) toast(t('Legenda: {lang}', { lang: langName(s.lang) }));
-      })
-      .catch(() => toast(t('Não foi possível baixar a legenda.')));
+    clearInterval(iaTimer);
+    const subId = s.id || s.url;
+    currentSub = { kind: 'addon', id: subId };
+    const apply = (quiet) =>
+      subs
+        .load(s.url, addons.isPcSubtitle(s) ? null : server.subtitlesProxy(s.url))
+        .then((cues) => {
+          if (!alive || currentSub.id !== subId) return;
+          renderer.set(cues);
+          if (!quiet) toast(t('Legenda: {lang}', { lang: langName(s.lang) }));
+        });
+    apply(silent).catch(() => toast(t('Não foi possível baixar a legenda.')));
+    if (addons.isPcSubtitle(s)) watchIaSub(s, subId, apply);
+  }
+
+  // Legenda traduzida no PC: o servidor manda o que já traduziu + o resto em inglês. Recarrega até terminar.
+  function watchIaSub(s, subId, apply) {
+    const statusUrl = s.url.replace('/sub/', '/status/').replace(/\.srt$/, '.json');
+    let last = -1;
+    let told = false;
+    const check = () =>
+      getJSON(statusUrl, { timeout: 5000, quiet: true })
+        .then((st) => {
+          if (!alive || currentSub.id !== subId) return clearInterval(iaTimer);
+          if (!told && !st.done) {
+            told = true;
+            const pct = typeof st.progress === 'number' ? st.progress : Math.floor((100 * st.translated) / Math.max(1, st.total));
+            const draftReady = st.translated >= st.total;
+            toast(
+              draftReady
+                ? t('Legenda PT-BR traduzida no PC, sendo revisada ({p}%). Ela melhora sozinha durante o filme.', { p: pct })
+                : t('Legenda PT-BR sendo traduzida no PC: {p}% pronta. O resto aparece em inglês por enquanto.', { p: pct }),
+              6000
+            );
+          }
+          // Recarrega quando o rascunho ou a revisão avançam.
+          const mark = (st.translated || 0) + (st.refined || 0);
+          if (mark !== last && last >= 0) apply(true).catch(() => {});
+          last = mark;
+          if (st.done) clearInterval(iaTimer);
+        })
+        .catch(() => {});
+    check();
+    iaTimer = setInterval(check, 30000);
   }
 
   // Menus de faixas: lê as faixas embutidas só agora, quando o usuário pede.
@@ -1073,7 +1329,7 @@ function PlayerView(opts) {
         else if (v.kind === 'embedded') {
           const tr = embedded.subs[v.index] || {};
           rememberSub({ kind: 'embedded', lang: tr.lang || '', label: tr.label || '' });
-        } else if (v.kind === 'addon') rememberSub({ kind: 'addon', lang: v.sub.lang || '' });
+        } else if (v.kind === 'addon') rememberSub({ kind: 'addon', lang: v.sub.lang || '', ia: addons.isPcSubtitle(v.sub), addon: v.sub.addon || '' });
         if (v.kind === 'off') {
           disableEmbeddedSubs();
           renderer.clear();
@@ -1104,7 +1360,7 @@ function PlayerView(opts) {
       {
         onPick: (v) => {
           const next = store.saveSettings({ subtitleSize: v });
-          substyle.apply(subsEl, next);
+          applySubStyle(next);
           if (currentSub.kind === 'embedded') substyle.applyNative(mediaId(), next);
         },
       }
@@ -1272,6 +1528,7 @@ function PlayerView(opts) {
       clearInterval(watchTimer);
       clearInterval(statusTimer);
       clearInterval(healthTimer);
+      clearInterval(iaTimer);
       clearTimeout(hideTimer);
       clearTimeout(seekCommitTimer);
       disableEmbeddedSubs();

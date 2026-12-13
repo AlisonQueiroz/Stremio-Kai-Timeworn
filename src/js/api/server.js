@@ -128,6 +128,9 @@ function createTorrent(base, infoHash, fileIdx, sources, seriesInfo, timeout) {
     const all = trackers.length >= 3 ? trackers : ['dht:' + infoHash].concat(norm);
     body.peerSearch = { sources: all.filter((s, i) => all.indexOf(s) === i), min: 15, max: 50 };
   }
+  // Arquivo já conhecido: abre direto pela URL (o servidor cria o torrent no primeiro pedido). O POST /create
+  // só responde depois de baixar os metadados do torrent, o que leva 10–40 s mesmo em fontes boas.
+  if (hasIdx) return Promise.resolve(torrentUrl(base, infoHash, fileIdx, body.peerSearch ? body.peerSearch.sources : []));
   if (!hasIdx) {
     body.guessFileIdx = {};
     if (seriesInfo && isFinite(seriesInfo.season)) body.guessFileIdx.season = seriesInfo.season;
@@ -229,6 +232,7 @@ export function tracks(mediaUrl) {
   return getJSON(base + 'tracks/' + encodeURIComponent(mediaUrl), { timeout: 20000, quiet: true }).then((list) => {
     const arr = Array.isArray(list) ? list : [];
     return {
+      video: arr.filter((tk) => tk && tk.type === 'video'),
       audio: arr.filter((tk) => tk && tk.type === 'audio'),
       subs: arr.filter((tk) => tk && tk.type === 'text'),
     };
@@ -237,6 +241,8 @@ export function tracks(mediaUrl) {
 
 // Quanto do arquivo do torrent já está no PC (0–1). Links diretos (debrid/HTTP) não têm: null.
 export function streamProgress(mediaUrl) {
+  // Arquivo do Kai Downloads (disco do PC): já está inteiro.
+  if (/:11481\/files\/[0-9a-f]{16}/.test(String(mediaUrl || ''))) return Promise.resolve(1);
   const m = String(mediaUrl || '').match(/\/([a-f0-9]{40})\/(\d+)/i);
   const base = baseUrl();
   if (!m || !base) return Promise.resolve(null);

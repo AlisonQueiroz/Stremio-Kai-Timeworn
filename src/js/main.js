@@ -7,6 +7,7 @@ import { loadVisibleImages } from './lib/dom.js';
 import * as store from './lib/store.js';
 import * as stremio from './api/stremio.js';
 import * as server from './api/server.js';
+import * as wake from './api/wake.js';
 import * as addons from './api/addons.js';
 import * as router from './router.js';
 import { HomeView } from './views/home.js';
@@ -14,6 +15,7 @@ import { SearchView } from './views/search.js';
 import { LibraryView } from './views/library.js';
 import { SettingsView } from './views/settings.js';
 import { CalendarView } from './views/calendar.js';
+import { DownloadsView } from './views/downloads.js';
 import { maybeShowWizard } from './views/wizard.js';
 import { openPlayer } from './views/player.js';
 import * as update from './api/update.js';
@@ -45,6 +47,7 @@ function boot() {
   router.registerTab('library', LibraryView);
   router.registerTab('settings', SettingsView);
   router.registerTab('calendar', CalendarView);
+  router.registerTab('downloads', DownloadsView);
 
   // "Quem está assistindo?" (com mais de um perfil) antes de carregar a conta.
   if (profiles.needsPicker()) {
@@ -58,11 +61,11 @@ function boot() {
 
   // Ao voltar do segundo plano, revalida o servidor do PC.
   document.addEventListener('webOSRelaunch', () => {
-    server.check();
+    wake.ensureServer(); // PC desligado: liga pelo Home Assistant
     devLaunch();
   });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) server.check();
+    if (!document.hidden) wake.ensureServer();
   });
 }
 
@@ -83,6 +86,7 @@ function start() {
     const bootEl = document.getElementById('boot');
     if (bootEl) bootEl.parentNode.removeChild(bootEl);
     router.goTab('home');
+    wake.ensureServer(); // PC desligado: liga pelo Home Assistant (sem travar a tela inicial)
     if (profiles.isNewProfilePendingLogin() && !stremio.isLoggedIn()) {
       // Perfil novo: entra na conta Stremio deste perfil (para ter o histórico próprio).
       profiles.clearNewProfileFlag();

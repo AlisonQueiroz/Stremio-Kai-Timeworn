@@ -1,0 +1,625 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kai Downloads</title>
+<style>
+  :root { --bg: #14121c; --card: #201d2c; --fg: #ece9f5; --mute: #a39eb8; --acc: #9d85ff; --ok: #7fd99a; --warn: #f0c060; }
+  @media (prefers-color-scheme: light) { :root { --bg: #f6f5fb; --card: #fff; --fg: #1d1a28; --mute: #6b6680; --acc: #5b3fd6; --ok: #1f8a46; --warn: #a06b00; } }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 24px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 28px 0 10px; color: var(--acc); }
+  .sub { color: var(--mute); margin-bottom: 8px; }
+  .item { background: var(--card); border-radius: 12px; padding: 12px 16px; margin-bottom: 10px; }
+  .row { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .name { font-weight: 600; overflow-wrap: anywhere; }
+  .meta { color: var(--mute); font-size: 13px; margin-top: 4px; overflow-wrap: anywhere; }
+  .bar { height: 6px; background: rgba(127,127,127,.25); border-radius: 3px; margin-top: 8px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--acc); }
+  .tag { display: inline-block; padding: 1px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; background: rgba(127,127,127,.18); margin-right: 6px; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); }
+  .empty { color: var(--mute); padding: 8px 0; }
+  .err { color: var(--warn); }
+  input, select, button { font: inherit; color: var(--fg); background: var(--card); border: 1px solid rgba(127,127,127,.35); border-radius: 8px; padding: 8px 10px; }
+  button { cursor: pointer; } button.pri { background: var(--acc); color: #fff; border-color: transparent; font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  .form { display: flex; gap: 8px; flex-wrap: wrap; } .form input[type=search] { flex: 1 1 220px; min-width: 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; margin-top: 12px; }
+  .res { background: var(--card); border-radius: 10px; overflow: hidden; cursor: pointer; border: 2px solid transparent; }
+  .res.sel { border-color: var(--acc); } .res img { width: 100%; aspect-ratio: 2/3; object-fit: cover; display: block; background: rgba(127,127,127,.2); }
+  .res div { padding: 6px 8px; font-size: 13px; overflow-wrap: anywhere; }
+  .eps { max-height: 340px; overflow: auto; margin-top: 8px; }
+  .eps label { display: flex; gap: 8px; align-items: baseline; padding: 4px 0; font-size: 14px; }
+  .acts { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; } .acts a, .acts button { font-size: 13px; padding: 5px 10px; }
+  .acts a { color: var(--acc); border: 1px solid var(--acc); border-radius: 8px; text-decoration: none; }
+  #msg { margin-top: 8px; }
+  .hrow { margin-bottom: 18px; } .htitle { font-weight: 600; margin-bottom: 6px; }
+  .htrack { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; scroll-snap-type: x proximity; }
+  .htrack .res { flex: 0 0 116px; scroll-snap-align: start; }
+  #pick { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: flex-end; justify-content: center; z-index: 10; }
+  #pick[hidden] { display: none; }
+  #player { position: fixed; inset: 0; background: #000; z-index: 20; display: flex; flex-direction: column; }
+  #player[hidden] { display: none; }
+  #player .ptop { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 12px; color: #fff; }
+  #player video { flex: 1; width: 100%; min-height: 0; background: #000; }
+  .vbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; color: #fff; }
+  .vbar[hidden] { display: none; } .vbar input { flex: 1; min-width: 60px; } .vbar span { font-size: 13px; white-space: nowrap; }
+  .vbar button { background: rgba(255,255,255,.12); color: #fff; border: 0; }
+  #player video::cue { font-size: 1.15em; background: rgba(0,0,0,.6); }
+  #pick .item { width: 100%; max-width: 640px; max-height: 88vh; overflow: auto; margin: 0; border-radius: 16px 16px 0 0; padding-bottom: 20px; }
+  .phead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .pdesc { color: var(--mute); font-size: 13px; margin-top: 4px; }
+  .tabs { display: flex; gap: 8px; margin: 16px 0 4px; position: sticky; top: 0; background: var(--bg); padding: 8px 0; z-index: 5; }
+  .tabs button { flex: 1; font-weight: 600; } .tabs button.on { background: var(--acc); color: #fff; border-color: transparent; }
+  section[hidden], .form[hidden] { display: none; }
+  .sec { margin: 22px 0 10px; padding-bottom: 4px; font-weight: 700; color: var(--acc); border-bottom: 2px solid rgba(157,133,255,.35); }
+  details.grp { background: var(--card); border-radius: 12px; margin-bottom: 10px; }
+  details.grp > summary { list-style: none; cursor: pointer; padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+  details.grp > summary::-webkit-details-marker { display: none; }
+  details.grp > summary::before { content: '▸'; color: var(--acc); } details.grp[open] > summary::before { content: '▾'; }
+  details.grp .gbody { padding: 0 10px 10px 26px; }
+  details.grp .item { background: rgba(127,127,127,.08); padding: 8px 12px; margin-bottom: 6px; }
+  .gtitle { font-weight: 600; flex: 1 1 calc(100% - 30px); overflow-wrap: anywhere; }
+  details.grp > summary .tag { margin-left: 0; }
+  details.grp > summary .tag:first-of-type { margin-left: 22px; }
+  .res { position: relative; }
+  .badge { position: absolute; top: 6px; left: 6px; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 700; color: #fff; background: rgba(31,138,70,.92); }
+  .badge.pend { background: rgba(91,63,214,.92); }
+  .pstat { margin-top: 10px; } .eps .pl { font-size: 12px; padding: 2px 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Kai Downloads</h1>
+  <div class="sub" id="disk">Carregando…</div>
+  <div class="sub" id="power" hidden></div>
+  <div class="sub" id="acct"></div>
+  <form class="form" id="lform" hidden>
+    <input type="email" id="lemail" placeholder="E-mail da conta Stremio" autocomplete="username" required>
+    <input type="password" id="lpass" placeholder="Senha" autocomplete="current-password" required>
+    <button class="pri">Entrar</button>
+    <div class="sub" style="flex-basis:100%">Para mostrar os catálogos e usar os addons da sua conta (os mesmos da TV). O PC guarda só a sessão, não a senha.</div>
+  </form>
+
+  <div class="tabs"><button data-tab="explore">Explorar</button><button data-tab="mine">Meus downloads <span id="mycount"></span></button></div>
+
+  <section id="t-explore">
+  <h2>Pedir um download</h2>
+  <form class="form" id="sform">
+    <input type="search" id="sq" placeholder="Nome do filme ou série" autocomplete="off">
+    <button class="pri">Buscar</button>
+  </form>
+  <div class="grid" id="sres"></div>
+
+  <h2>Sugestões</h2>
+  <div id="home"><div class="empty">Carregando catálogos…</div></div>
+  </section>
+
+  <div id="player" hidden>
+    <div class="ptop"><div class="name" id="vtitle"></div><div><a id="vsave" download style="color:#fff;margin-right:10px">Salvar</a><button id="vclose" aria-label="Fechar">✕</button></div></div>
+    <video id="video" controls playsinline preload="metadata"></video>
+    <div class="vbar" id="vbar" hidden>
+      <button id="vpp">▶</button><button id="vback" title="Voltar 15 s">↺15</button><button id="vfwd" title="Avançar 30 s">30↻</button>
+      <input type="range" id="vseek" min="0" max="0" step="1" value="0"><span id="vtime"></span><button id="vfs" title="Tela cheia">⛶</button>
+    </div>
+  </div>
+
+  <div id="pick" hidden>
+    <div class="item">
+      <div class="phead"><div class="name" id="ptitle"></div><button id="pclose" aria-label="Fechar">✕</button></div>
+      <div class="pdesc" id="pdesc"></div>
+      <div class="eps" id="peps"></div>
+      <div class="form" style="margin-top:10px">
+        <select id="paudio"><option value="pt">Áudio: português (dublado)</option><option value="en">Áudio: inglês (original)</option><option value="dual">Áudio: dual (português + inglês)</option><option value="any">Áudio: qualquer</option></select>
+        <select id="pqual"><option value="1080">1080p</option><option value="2160">4K</option><option value="720">720p</option><option value="best">Melhor disponível</option></select>
+        <select id="psize"><option value="0">Sem limite de tamanho</option><option value="2">Até 2 GB</option><option value="4">Até 4 GB</option><option value="8">Até 8 GB</option><option value="15">Até 15 GB</option></select>
+        <button class="pri" id="pgo">Baixar</button>
+      </div>
+      <div class="pstat" id="pstat"></div>
+      <div class="sub" id="msg"></div>
+    </div>
+  </div>
+
+  <section id="t-mine" hidden>
+  <div id="dl"></div>
+
+  <details style="margin-top:28px"><summary class="sub" style="cursor:pointer">Detalhes técnicos: abertos agora no servidor do Stremio</summary>
+  <div class="sub">Não são os downloads para depois: é o que a TV está assistindo, uma medição de velocidade ou um teste de fonte acontecendo neste momento.</div>
+  <div id="eng"></div>
+  </details>
+  <div class="sub" id="upd"></div>
+  </section>
+</main>
+<script>
+const STATUS = { queued: 'Na fila', searching: 'Procurando fontes', testing: 'Testando fontes', downloading: 'Baixando',
+  ready: 'Pronto', failed: 'Não deu certo', waiting_space: 'Sem espaço' };
+const fmtB = (b) => b >= 1073741824 ? (b / 1073741824).toFixed(b >= 10737418240 ? 0 : 1) + ' GB' : Math.round((b || 0) / 1048576) + ' MB';
+const fmtS = (bps) => ((bps || 0) * 8 / 1e6).toFixed(1) + ' Mbps';
+const fmtD = (s) => { const m = Math.max(1, Math.round(s / 60)); return m < 60 ? m + ' min' : Math.floor(m / 60) + 'h' + String(m % 60).padStart(2, '0'); };
+const hm = (d) => d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+// ---- Meus downloads: seções por situação; episódios da mesma série num grupo que abre e fecha ----
+const SECTIONS = [
+  { id: 'active', title: 'Baixando agora', st: ['downloading', 'testing', 'searching'], open: true },
+  { id: 'ready', title: 'Prontos para assistir', st: ['ready'] },
+  { id: 'queued', title: 'Na fila', st: ['queued'] },
+  { id: 'problem', title: 'Com problema', st: ['failed', 'waiting_space'] },
+];
+const openGroups = {}; // 'secao:metaId' -> aberto? (escolha do usuário; sobrevive às atualizações)
+const epCode = (it) => (it.season != null && it.episode != null ? 'T' + it.season + 'E' + it.episode : '');
+const itemTitle = (it) => it.title + (it.subtitle ? ' · ' + it.subtitle : '');
+let ITEMS = [];
+
+function renderMine(items) {
+  if (!items.length) return '<div class="empty">Nada por aqui. Peça na aba Explorar ou, na TV, use "Baixar para depois".</div>';
+  let html = '';
+  for (const sec of SECTIONS) {
+    const list = items.filter((x) => sec.st.includes(x.status)).sort((a, b) => (b.updated || 0) - (a.updated || 0));
+    if (!list.length) continue;
+    html += '<div class="sec">' + sec.title + ' · ' + list.length + '</div>';
+    const groups = [];
+    const by = {};
+    for (const it of list) {
+      const id = it.metaId || it.title || it.key;
+      if (!by[id]) groups.push((by[id] = { id, title: it.title || '', items: [] }));
+      by[id].items.push(it);
+    }
+    for (const g of groups) {
+      if (g.items.length === 1) { html += dlItem(g.items[0], false); continue; }
+      const sk = (x) => (x.season ? x.season : x.season === 0 ? 1e6 : 0); // especiais (temporada 0) no fim
+      g.items.sort((a, b) => sk(a) - sk(b) || (a.episode || 0) - (b.episode || 0));
+      const k = sec.id + ':' + g.id;
+      const isOpen = k in openGroups ? openGroups[k] : !!sec.open;
+      const codes = g.items.map(epCode).filter(Boolean);
+      const size = g.items.reduce((n, x) => n + (x.size_on_disk || 0), 0);
+      const keys = g.items.map((x) => x.key).join(',');
+      const bulk = sec.id === 'ready' ? '<button data-bulk="delete" data-keys="' + keys + '">Apagar todos</button>'
+        : sec.id === 'queued' ? '<button data-bulk="delete" data-keys="' + keys + '">Cancelar todos</button>'
+        : sec.id === 'problem' ? '<button data-bulk="retry" data-keys="' + keys + '">Tentar todos</button>' : '';
+      html += '<details class="grp" data-k="' + esc(k) + '"' + (isOpen ? ' open' : '') + '><summary><span class="gtitle">' + esc(g.title) + '</span>' +
+        '<span class="tag">' + g.items.length + ' episódios</span>' + (codes.length > 1 ? '<span class="tag">' + codes[0] + ' a ' + codes[codes.length - 1] + '</span>' : '') +
+        (size && sec.id === 'ready' ? '<span class="tag">' + fmtB(size) + '</span>' : '') + '</summary>' +
+        '<div class="gbody">' + (bulk ? '<div class="acts" style="margin:0 0 8px">' + bulk + '</div>' : '') + g.items.map((it) => dlItem(it, true)).join('') + '</div></details>';
+    }
+  }
+  return html;
+}
+
+// Baixar no aparelho (versão para o celular: legendas limpas + PT-BR IA). O nome do episódio vai no próprio
+// link: o app do Home Assistant salva com o fim do link quando não entende o cabeçalho.
+function saveHref(it) {
+  const fn = it.filename || it.key + '.mkv';
+  return 'files/' + it.key + '/' + encodeURIComponent(fn) + '?dl=1';
+}
+function saveLink(it) {
+  return '<a href="' + saveHref(it) + '" download="' + esc(it.filename || it.key + '.mkv') + '">⬇ Baixar no aparelho</a>';
+}
+
+function dlItem(it, asEp) {
+  const pct = it.total ? Math.floor(100 * (it.downloaded || 0) / it.total) : 0;
+  const tags = [];
+  if (it.quality) tags.push(it.quality === 2160 ? '4K' : it.quality + 'p');
+  if (it.audio && it.audio.length) tags.push('Áudio: ' + it.audio.map((a) => a === 'und' ? '?' : a.toUpperCase()).join(', '));
+  if (it.size_on_disk && it.status === 'ready') tags.push(fmtB(it.size_on_disk));
+  let line = STATUS[it.status] || it.status;
+  if (it.status === 'downloading') {
+    line += ' ' + pct + '% · ' + fmtS(it.speed);
+    if (it.eta) line += ' · ~' + fmtD(it.eta) + ' · pronto por volta de ' + hm(new Date(Date.now() + it.eta * 1000));
+  } else if (it.status === 'testing') {
+    line = it.message || line;
+    if (it.tested_ok) line += ' · ' + it.tested_ok + ' respondendo';
+    if (it.eta) line += ' · testes terminam em ~' + fmtD(it.eta);
+  } else if (it.message && !['ready', 'queued'].includes(it.status)) line += ' — ' + it.message;
+  const cls = it.status === 'ready' ? 'ok' : (it.status === 'failed' || it.status === 'waiting_space') ? 'warn' : '';
+  const name = asEp ? (it.subtitle || epCode(it) || it.title) : itemTitle(it);
+  const quiet = it.status === 'queued' || it.status === 'ready'; // a seção já diz a situação
+  return '<div class="item"><div class="row"><div class="name">' + esc(name) +
+    '</div>' + (quiet ? '' : '<div class="' + cls + '">' + esc(line) + '</div>') + '</div>' +
+    (it.status === 'downloading' ? '<div class="bar"><i style="width:' + pct + '%"></i></div>' : '') +
+    (tags.length ? '<div class="meta">' + tags.map((t) => '<span class="tag">' + esc(t) + '</span>').join('') + '</div>' : '') +
+    '<div class="acts">' +
+    (it.status === 'ready' ? '<button class="pri" data-act="play" data-key="' + it.key + '" data-title="' + esc(itemTitle(it)) + '">▶ Assistir</button>' + saveLink(it) : '') +
+    (it.status === 'failed' || it.status === 'waiting_space' ? '<button data-act="retry" data-key="' + it.key + '">Tentar de novo</button>' : '') +
+    '<button data-act="delete" data-key="' + it.key + '">' + (it.status === 'ready' ? 'Apagar do PC' : 'Cancelar') + '</button>' +
+    '</div></div>';
+}
+
+document.getElementById('dl').addEventListener('toggle', (ev) => {
+  const d = ev.target;
+  if (d.matches && d.matches('details.grp')) openGroups[d.dataset.k] = d.open;
+}, true);
+
+document.getElementById('dl').addEventListener('click', async (ev) => {
+  const bb = ev.target.closest('button[data-bulk]');
+  if (bb) {
+    const keys = bb.dataset.keys.split(',');
+    if (bb.dataset.bulk === 'delete' && !confirm('Remover ' + keys.length + ' episódios (e os arquivos já baixados)?')) return;
+    bb.disabled = true;
+    for (const k of keys) { try { await fetch('downloads/' + k + '/' + bb.dataset.bulk, { method: 'POST' }); } catch (e) { /* segue */ } }
+    return refresh();
+  }
+  const b = ev.target.closest('button[data-act]');
+  if (!b) return;
+  if (b.dataset.act === 'play') return play(b.dataset.key, b.dataset.title);
+  if (b.dataset.act === 'delete' && !confirm('Remover este item' + ' (e o arquivo, se já baixou)?')) return;
+  b.disabled = true;
+  try { await fetch('downloads/' + b.dataset.key + '/' + b.dataset.act, { method: 'POST' }); } catch (e) { /* refresh mostra o estado */ }
+  refresh();
+});
+
+// ---- Pedir download (busca no Cinemeta, o catálogo padrão do Stremio) ----
+const CINEMETA = 'https://v3-cinemeta.strem.io';
+let picked = null;
+const $ = (id) => document.getElementById(id);
+const say = (t, cls) => { $('msg').className = 'sub ' + (cls || ''); $('msg').textContent = t; };
+
+// Ligado agora há pouco pela página "Ligando o Desktop…" do HA (mesmo site): avisa o PC, que então desliga
+// sozinho quando terminar os downloads e ficar sem uso.
+try {
+  const w = Number(localStorage.getItem('kai-autowake') || 0);
+  if (w && Date.now() - w < 15 * 60000) { localStorage.removeItem('kai-autowake'); fetch('wake', { method: 'POST' }).then(() => setTimeout(showPower, 500)); }
+} catch (e) { /* sem storage */ }
+
+function showPower(d) {
+  const go = (x) => { $('power').hidden = !x.autoPower; $('power').textContent = 'Ligado automaticamente: o PC desliga sozinho depois de terminar os downloads e ficar 30 min sem uso.'; };
+  if (d) return go(d);
+  fetch('defaults.json', { cache: 'no-store' }).then((r) => r.json()).then(go).catch(() => {});
+}
+
+function showAccount(email) {
+  $('acct').innerHTML = email ? 'Conta Stremio: ' + esc(email) + ' · <a href="#" id="lout">sair</a>' : '';
+  $('lform').hidden = !!email;
+  if (email) $('lout').onclick = async (ev) => { ev.preventDefault(); await fetch('account/logout', { method: 'POST' }); location.reload(); };
+}
+$('lform').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const res = await fetch('account/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: $('lemail').value, password: $('lpass').value }) }).catch(() => null);
+  const r = res ? await res.json().catch(() => ({})) : {};
+  if (res && res.ok) location.reload(); else alert('Não deu para entrar: ' + (r.error || 'sem resposta do PC'));
+});
+
+fetch('defaults.json', { cache: 'no-store' }).then((r) => r.json()).then((d) => {
+  showAccount(d.account);
+  showPower(d);
+  const p = d.prefs || {};
+  if (p.audio) $('paudio').value = p.audio;
+  if (p.quality) $('pqual').value = String(p.quality);
+  if (p.maxGB != null) $('psize').value = String(p.maxGB);
+  if (!d.addons) $('sres').innerHTML = '<div class="err">O PC ainda não conhece os addons de fontes: entre na sua conta Stremio acima.</div>';
+  loadHome(d.catalogAddons && d.catalogAddons.length ? d.catalogAddons : [CINEMETA + '/manifest.json']);
+}).catch(() => loadHome([CINEMETA + '/manifest.json']));
+
+$('sform').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const q = $('sq').value.trim();
+  if (!q) return;
+  $('pick').hidden = true; picked = null;
+  $('sres').innerHTML = '<div class="empty">Buscando…</div>';
+  try {
+    // Filmes e séries juntos (anime costuma ser "série"); intercalados para os melhores de cada um aparecerem no topo.
+    const [mv, sr] = await Promise.all(['movie', 'series'].map((type) =>
+      fetch(CINEMETA + '/catalog/' + type + '/top/search=' + encodeURIComponent(q) + '.json').then((r) => r.json())
+        .then((r) => (r.metas || []).slice(0, 12).map((m) => Object.assign(m, { type })), () => [])));
+    const metas = [];
+    for (let i = 0; i < 12; i++) { if (sr[i]) metas.push(sr[i]); if (mv[i]) metas.push(mv[i]); }
+    $('sres').innerHTML = metas.length ? metas.map((m) => card(m, m.type)).join('') : '<div class="empty">Nada encontrado.</div>';
+  } catch (e) {
+    $('sres').innerHTML = '<div class="err">A busca não respondeu.</div>';
+  }
+});
+
+// O que já está no PC, por título: selo nos pôsteres e "Assistir" nos detalhes.
+function owned(metaId) {
+  const its = ITEMS.filter((x) => x.metaId === metaId);
+  return { ready: its.filter((x) => x.status === 'ready'), pending: its.filter((x) => x.status !== 'ready' && x.status !== 'failed'), all: its };
+}
+function badgeHtml(metaId, type) {
+  const o = owned(metaId);
+  if (o.ready.length) return '<span class="badge">✓ ' + (type === 'series' ? o.ready.length + ' ep. baixados' : 'Baixado') + '</span>';
+  if (o.pending.length) return '<span class="badge pend">⬇ ' + (type === 'series' ? o.pending.length + ' ep. na fila' : 'Na fila') + '</span>';
+  return '';
+}
+function markCards() {
+  document.querySelectorAll('.res').forEach((el) => {
+    const old = el.querySelector('.badge');
+    const html = badgeHtml(el.dataset.id, el.dataset.type);
+    if (old) old.remove();
+    if (html) el.insertAdjacentHTML('afterbegin', html);
+  });
+}
+
+function card(m, type, base) {
+  return '<div class="res" data-id="' + esc(m.id) + '" data-type="' + esc(m.type || type) + '" data-base="' + esc(base || '') + '">' + badgeHtml(m.id, m.type || type) + '<img loading="lazy" src="' + esc(m.poster || '') +
+    '" alt="" onerror="this.removeAttribute(\'src\')"><div>' + esc(m.name) + (m.releaseInfo ? ' (' + esc(m.releaseInfo) + ')' : '') +
+    '<br><span class="tag">' + ((m.type || type) === 'series' ? 'Série' : 'Filme') + '</span></div></div>';
+}
+
+// ---- Sugestões: catálogos dos addons da conta (os mesmos da tela inicial da TV) ----
+async function loadHome(urls) {
+  const box = $('home');
+  const mans = await Promise.all(urls.map((u) => fetch(u).then((r) => r.json()).then((m) => ({ u, m })).catch(() => null)));
+  const cats = [];
+  for (const x of mans.filter(Boolean)) {
+    const base = x.u.replace(/\/manifest\.json.*$/, '');
+    const query = (x.u.match(/manifest\.json(\?.*)?$/) || [])[1] || '';
+    for (const c of x.m.catalogs || []) {
+      const req = (c.extra || []).some((e) => e.isRequired) || (c.extraRequired && c.extraRequired.length);
+      if (req || (c.type !== 'movie' && c.type !== 'series')) continue;
+      const hasMeta = (x.m.resources || []).some((r) => (typeof r === 'string' ? r : r.name) === 'meta');
+      cats.push({ title: (c.name || c.id) + ' · ' + (c.type === 'movie' ? 'Filmes' : 'Séries'), url: base + '/catalog/' + c.type + '/' + encodeURIComponent(c.id) + '.json' + query,
+        type: c.type, meta: hasMeta ? base + '|' + query : '' });
+    }
+  }
+  if (!cats.length) { box.innerHTML = '<div class="empty">Nenhum catálogo.</div>'; return; }
+  box.innerHTML = cats.map((c, i) => '<div class="hrow"><div class="htitle">' + esc(c.title) + '</div><div class="htrack" id="hr' + i + '"><div class="empty">Carregando…</div></div></div>').join('');
+  // Uma fileira por vez, de cima para baixo (addon lento não trava as outras por muito tempo).
+  for (let i = 0; i < cats.length; i++) {
+    const tr = $('hr' + i);
+    try {
+      const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 12000);
+      const r = await (await fetch(cats[i].url, { signal: ctl.signal })).json(); clearTimeout(tm);
+      const metas = (r.metas || []).slice(0, 30);
+      if (metas.length) tr.innerHTML = metas.map((m) => card(m, cats[i].type, cats[i].meta)).join('');
+      else tr.parentNode.remove();
+    } catch (e) { tr.parentNode.remove(); }
+  }
+}
+
+document.addEventListener('click', async (ev) => {
+  const el = ev.target.closest('.res');
+  if (!el) return;
+  document.querySelectorAll('.res.sel').forEach((x) => x.classList.remove('sel'));
+  el.classList.add('sel');
+  const type = el.dataset.type;
+  say('');
+  try {
+    // Detalhes: do próprio addon do catálogo (se ele tiver), senão do Cinemeta.
+    const tries = [];
+    if (el.dataset.base) { const [b, q] = el.dataset.base.split('|'); tries.push(b + '/meta/' + type + '/' + encodeURIComponent(el.dataset.id) + '.json' + (q || '')); }
+    tries.push(CINEMETA + '/meta/' + type + '/' + encodeURIComponent(el.dataset.id) + '.json');
+    let meta = null;
+    for (const u of tries) {
+      try { meta = (await (await fetch(u)).json()).meta; } catch (e) { meta = null; }
+      if (meta) break;
+    }
+    if (!meta) throw new Error('sem meta');
+    $('pdesc').textContent = [meta.genres && meta.genres.slice(0, 3).join(', '), meta.imdbRating && 'IMDb ' + meta.imdbRating, meta.description].filter(Boolean).join(' · ');
+    picked = { type, meta };
+    $('ptitle').textContent = meta.name + (meta.releaseInfo ? ' (' + meta.releaseInfo + ')' : '');
+    if (type === 'series') {
+      const sk = (s) => (s ? s : 1e6); // especiais (temporada 0) no fim
+      const vids = (meta.videos || []).filter((v) => v.season != null).sort((a, b) => sk(a.season) - sk(b.season) || a.episode - b.episode);
+      const seasons = [...new Set(vids.map((v) => v.season))];
+      $('peps').innerHTML = seasons.map((s) => '<div><label><input type="checkbox" data-season="' + s + '"><b>' + (s ? 'Temporada ' + s : 'Especiais') + '</b></label>' +
+        vids.filter((v) => v.season === s).map((v) => '<label style="padding-left:24px"><input type="checkbox" data-vid="' + esc(v.id) + '" data-s="' + s + '"> T' + v.season + 'E' + v.episode +
+          ' · ' + esc(v.name || v.title || '') + '</label>').join('') + '</div>').join('') || '<div class="empty">Sem episódios no catálogo.</div>';
+    } else {
+      $('peps').innerHTML = '';
+    }
+    showPickStatus();
+    $('pick').hidden = false;
+  } catch (e) {
+    say('Não consegui abrir os detalhes.', 'err');
+  }
+});
+
+// ---- Player: arquivo baixado no PC + legenda pt-BR (Legendas PT-BR IA) ----
+// Arquivo que o navegador toca: direto (controles nativos). Senão o PC converte o áudio em tempo real e a
+// página usa uma barra própria: cada salto pede ao PC o quadro-chave anterior e recomeça a conversão dali.
+const POS = (k) => 'kai-pos-' + k;
+const P = { key: null, direct: true, offset: 0, duration: 0, dragging: false };
+const now = () => P.offset + ($('video').currentTime || 0);
+const clock = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
+
+function setTrack(offset) {
+  const v = $('video');
+  v.querySelectorAll('track').forEach((t) => t.remove());
+  const tr = document.createElement('track');
+  Object.assign(tr, { kind: 'subtitles', srclang: 'pt-BR', label: 'Português (BR)', default: true,
+    src: 'subs/' + P.key + '.vtt' + (offset ? '?offset=' + offset.toFixed(3) : '') });
+  v.appendChild(tr);
+  tr.addEventListener('load', () => { tr.track.mode = 'showing'; });
+  setTimeout(() => { if (tr.track) tr.track.mode = 'showing'; }, 500);
+}
+
+async function streamFrom(t) {
+  const v = $('video');
+  $('vtime').textContent = 'Carregando…';
+  let start = 0;
+  try { start = (await (await fetch('seek/' + P.key + '?t=' + t.toFixed(3))).json()).start || 0; } catch (e) { start = t; }
+  P.offset = start;
+  v.src = 'stream/' + P.key + '?t=' + start.toFixed(3);
+  setTrack(start);
+  v.play().catch(() => {});
+}
+
+async function play(key, title) {
+  const v = $('video');
+  P.key = key;
+  v.dataset.key = key;
+  $('vtitle').textContent = title || '';
+  const it = ITEMS.find((x) => x.key === key) || { key };
+  $('vsave').href = saveHref(it);
+  $('vsave').setAttribute('download', it.filename || key + '.mkv');
+  $('player').hidden = false;
+  let info = { direct: true, duration: 0 };
+  try { info = await (await fetch('info/' + key)).json(); } catch (e) { /* tenta direto */ }
+  P.direct = info.direct !== false;
+  P.duration = info.duration || 0;
+  P.offset = 0;
+  let pos = 0;
+  try { pos = Number(localStorage.getItem(POS(key))) || 0; } catch (e) { /* sem storage */ }
+  const resume = pos > 30 && (!P.duration || pos < P.duration - 60) && confirm('Continuar de onde parou (' + fmtD(pos) + ')?');
+  v.controls = P.direct;
+  $('vbar').hidden = P.direct;
+  if (P.direct) {
+    v.src = 'files/' + key;
+    setTrack(0);
+    if (resume) v.addEventListener('loadedmetadata', function once() { v.removeEventListener('loadedmetadata', once); v.currentTime = pos; });
+    v.play().catch(() => {});
+  } else {
+    $('vseek').max = String(Math.floor(P.duration));
+    streamFrom(resume ? pos : 0);
+  }
+}
+
+function closePlayer() {
+  const v = $('video');
+  try { if (P.key && now() > 5) localStorage.setItem(POS(P.key), String(Math.floor(now()))); } catch (e) { /* sem storage */ }
+  v.pause(); v.removeAttribute('src'); v.load();
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  $('player').hidden = true;
+}
+$('vclose').addEventListener('click', closePlayer);
+$('video').addEventListener('timeupdate', () => {
+  const t = now();
+  if (!P.direct && !P.dragging) {
+    $('vseek').value = String(Math.floor(t));
+    $('vtime').textContent = clock(t) + ' / ' + clock(P.duration);
+  }
+  if (Math.floor(t) % 15 === 0) try { localStorage.setItem(POS(P.key), String(Math.floor(t))); } catch (e) { /* sem storage */ }
+});
+$('video').addEventListener('play', () => { $('vpp').textContent = '❚❚'; });
+$('video').addEventListener('pause', () => { $('vpp').textContent = '▶'; });
+$('vpp').addEventListener('click', () => { const v = $('video'); if (v.paused) v.play().catch(() => {}); else v.pause(); });
+$('vseek').addEventListener('input', () => { P.dragging = true; $('vtime').textContent = clock(Number($('vseek').value)) + ' / ' + clock(P.duration); });
+$('vseek').addEventListener('change', () => { P.dragging = false; streamFrom(Number($('vseek').value)); });
+$('vback').addEventListener('click', () => streamFrom(Math.max(0, now() - 15)));
+$('vfwd').addEventListener('click', () => streamFrom(Math.min(P.duration - 5, now() + 30)));
+$('vfs').addEventListener('click', () => {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else $('player').requestFullscreen().catch(() => {});
+});
+
+// Detalhes de algo que já está no PC: "Assistir" no lugar de "Baixar" (filme) ou por episódio (série).
+function showPickStatus() {
+  const { type, meta } = picked;
+  const byVid = {};
+  for (const it of ITEMS) if (it.metaId === meta.id || it.videoId === meta.id) byVid[it.videoId] = it;
+  const form = $('pgo').parentNode;
+  const playBtn = (it, label) => '<button class="pri pl" data-play="' + it.key + '" data-title="' + esc(itemTitle(it)) + '">▶ ' + (label || 'Assistir') + '</button>';
+  if (type !== 'series') {
+    const vid = (meta.behaviorHints && meta.behaviorHints.defaultVideoId) || meta.id;
+    const it = byVid[vid];
+    form.hidden = !!(it && it.status !== 'failed');
+    $('pstat').innerHTML = !it ? '' : it.status === 'ready'
+      ? '<div class="ok" style="margin-bottom:8px">✓ Já está no PC' + (it.quality ? ' · ' + (it.quality === 2160 ? '4K' : it.quality + 'p') : '') + '</div>' + playBtn(it) + ' ' + saveLink(it).replace('<a ', '<a style="margin-left:8px" ')
+      : it.status === 'failed' ? '<div class="warn">O download anterior não deu certo. Pode pedir de novo.</div>'
+      : '<div>⬇ ' + esc(STATUS[it.status] || it.status) + (it.status === 'downloading' && it.total ? ' · ' + Math.floor(100 * (it.downloaded || 0) / it.total) + '%' : '') + '</div>';
+    return;
+  }
+  form.hidden = false;
+  let ready = 0, pend = 0;
+  document.querySelectorAll('#peps input[data-vid]').forEach((inp) => {
+    const lab = inp.parentNode;
+    lab.querySelectorAll('.pl, .pst').forEach((x) => x.remove());
+    const it = byVid[inp.dataset.vid];
+    inp.hidden = false; inp.disabled = false;
+    if (!it || it.status === 'failed') return;
+    inp.checked = false;
+    if (it.status === 'ready') { ready++; inp.hidden = true; lab.insertAdjacentHTML('afterbegin', playBtn(it, '')); }
+    else { pend++; inp.disabled = true; lab.insertAdjacentHTML('beforeend', ' <span class="pst tag">⬇ ' + esc(STATUS[it.status] || it.status) + '</span>'); }
+  });
+  $('pstat').innerHTML = ready || pend ? '<div class="sub">' + (ready ? '✓ ' + ready + ' episódios já no PC (toque ▶ para assistir)' : '') +
+    (ready && pend ? ' · ' : '') + (pend ? pend + ' na fila' : '') + '</div>' : '';
+}
+$('pick').addEventListener('click', (ev) => {
+  const b = ev.target.closest('button[data-play]');
+  if (!b) return;
+  ev.preventDefault();
+  $('pick').hidden = true;
+  play(b.dataset.play, b.dataset.title);
+});
+
+// ---- Abas ----
+function setTab(tab) {
+  document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  $('t-explore').hidden = tab !== 'explore';
+  $('t-mine').hidden = tab !== 'mine';
+  try { localStorage.setItem('kai-tab', tab); } catch (e) { /* sem storage */ }
+}
+document.querySelector('.tabs').addEventListener('click', (ev) => { const b = ev.target.closest('button[data-tab]'); if (b) setTab(b.dataset.tab); });
+setTab((() => { try { return localStorage.getItem('kai-tab') || 'explore'; } catch (e) { return 'explore'; } })());
+
+$('pclose').addEventListener('click', () => { $('pick').hidden = true; });
+$('pick').addEventListener('click', (ev) => { if (ev.target === $('pick')) $('pick').hidden = true; });
+
+$('peps').addEventListener('change', (ev) => {
+  const s = ev.target.dataset.season;
+  if (s != null) document.querySelectorAll('#peps input[data-s="' + s + '"]').forEach((x) => { if (!x.disabled && !x.hidden) x.checked = ev.target.checked; });
+});
+
+$('pgo').addEventListener('click', async () => {
+  if (!picked) return;
+  const { type, meta } = picked;
+  let videos;
+  if (type === 'series') {
+    const byId = Object.fromEntries((meta.videos || []).map((v) => [v.id, v]));
+    videos = [...document.querySelectorAll('#peps input[data-vid]:checked:not([disabled]):not([hidden])')].map((x) => byId[x.dataset.vid]).map((v) => ({
+      videoId: v.id, season: v.season, episode: v.episode, subtitle: 'T' + v.season + 'E' + v.episode + (v.name || v.title ? ' · ' + (v.name || v.title) : '') }));
+    if (!videos.length) return say('Marque pelo menos um episódio.', 'warn');
+  } else {
+    videos = [{ videoId: (meta.behaviorHints && meta.behaviorHints.defaultVideoId) || meta.id, season: null, episode: null, subtitle: null }];
+  }
+  const prefs = { audio: $('paudio').value, quality: $('pqual').value, maxGB: Number($('psize').value) };
+  $('pgo').disabled = true;
+  try {
+    const res = await fetch('downloads', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type, metaId: meta.id, title: meta.name, poster: meta.poster, prefs, videos }) });
+    const r = await res.json();
+    if (!res.ok) say(r.error || 'O PC recusou o pedido.', 'warn');
+    else say(r.added.length ? r.added.length + ' na fila. Acompanhe na aba Meus downloads.' : 'Já estava na fila.', 'ok');
+    refresh();
+  } catch (e) {
+    say('O PC não respondeu.', 'warn');
+  }
+  $('pgo').disabled = false;
+});
+
+function engItem(e) {
+  const f = (e.files || []).slice().sort((a, b) => (b.length || 0) - (a.length || 0))[0];
+  return '<div class="item"><div class="row"><div class="name">' + esc(e.name || e.infoHash) + '</div><div>' +
+    fmtS(e.downloadSpeed) + ' · ' + (e.peers || 0) + ' pessoas</div></div><div class="meta">' +
+    '<span class="tag">' + fmtB(e.downloaded || 0) + ' baixados nesta sessão</span>' +
+    (f ? '<span class="tag">arquivo ' + fmtB(f.length) + '</span>' : '') +
+    (e.onDisk ? '<span class="tag">' + fmtB(e.onDisk) + ' no PC</span>' : '') + '</div></div>';
+}
+
+let lastSig = '';
+async function refresh() {
+  try {
+    // visible=1: com a página na tela, o PC conta como "em uso" e não desliga sozinho.
+    const r = await (await fetch('downloads.json' + (document.visibilityState === 'visible' ? '?visible=1' : ''), { cache: 'no-store' })).json();
+    const d = r.disk;
+    document.getElementById('disk').textContent = 'Espaço para downloads: ' + fmtB(d.used) + ' usados de ' + fmtB(d.limit) + ' · ' + fmtB(d.free) + ' livres';
+    const sig = JSON.stringify(r.items);
+    if (sig !== lastSig) { // só redesenha quando algo mudou (não fecha grupos nem pula a rolagem à toa)
+      lastSig = sig;
+      ITEMS = r.items;
+      $('dl').innerHTML = renderMine(ITEMS);
+      const active = ITEMS.filter((x) => ['downloading', 'testing', 'searching', 'queued'].includes(x.status)).length;
+      const ready = ITEMS.filter((x) => x.status === 'ready').length;
+      $('mycount').textContent = '(' + ready + (active ? ' · ' + active + ' na fila' : '') + ')';
+      markCards();
+      if (!$('pick').hidden && picked) showPickStatus();
+    }
+  } catch (e) {
+    document.getElementById('dl').innerHTML = '<div class="err">Serviço de downloads não respondeu.</div>';
+  }
+  try {
+    const e = await (await fetch('stremio.json', { cache: 'no-store' })).json();
+    document.getElementById('eng').innerHTML = e.length ? e.map(engItem).join('') : '<div class="empty">Nada aberto no servidor do Stremio agora.</div>';
+  } catch (err) {
+    document.getElementById('eng').innerHTML = '<div class="err">Servidor do Stremio não respondeu.</div>';
+  }
+  document.getElementById('upd').textContent = 'Atualizado às ' + new Date().toLocaleTimeString('pt-BR');
+}
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

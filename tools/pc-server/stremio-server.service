@@ -9,6 +9,8 @@ Environment=FFMPEG_BIN=/usr/bin/ffmpeg
 Environment=FFPROBE_BIN=/usr/bin/ffprobe
 ExecStartPre=%h/.stremio-server/patch-server.sh
 ExecStart=/usr/share/stremio-service/stremio-runtime %h/.stremio-server/server-patched.js
+# Limite de conexoes novas do torrent (opcional: o "-" ignora a falha se o install.sh nao instalou o limitador).
+ExecStartPost=-/usr/bin/sudo -n /usr/local/sbin/stremio-conn-limit
 Restart=on-failure
 
 [Install]

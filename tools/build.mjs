@@ -44,6 +44,8 @@ const esbuildOptions = {
   define: {
     __KAI_DEVLOG__: JSON.stringify(process.env.KAI_DEVLOG || ''),
     __KAI_TMDB__: JSON.stringify(process.env.KAI_TMDB || ''),
+    // KAI_WAKE_URL: webhook do Home Assistant que liga o PC do servidor (opcional; só no build da casa).
+    __KAI_WAKE_URL__: JSON.stringify(process.env.KAI_WAKE_URL || ''),
     __KAI_MDBLIST__: JSON.stringify(process.env.KAI_MDBLIST || ''),
     __KAI_VERSION__: JSON.stringify(JSON.parse(fs.readFileSync(path.join(root, 'appinfo.json'), 'utf8')).version),
   },

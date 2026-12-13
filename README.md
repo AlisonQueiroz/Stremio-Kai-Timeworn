@@ -61,32 +61,54 @@ Os plugins de IA do Kai (SVP, VapourSynth, Anime4K) ficam de fora porque a TV n�
 
 **Por que a TV não roda torrent sozinha?** A TV tem ~200 MB de armazenamento livre e ~180 MB de memória sobrando. Um torrent precisa guardar pedaços do vídeo, e o motor do Stremio precisa de um Node.js moderno que o webOS 3.x não tem. No PC isso é trivial; na TV, impossível.
 
-### Servidor sempre ligado num PC Linux (opcional)
+### Servidor sempre ligado no PC (opcional)
 
-Em [`tools/pc-server/`](tools/pc-server/) fica uma configuração para o servidor do Stremio rodar sem janela, sempre ligado, num PC Linux com o pacote `stremio-service` instalado:
+Em [`tools/pc-server/`](tools/pc-server/) fica a parte do PC: o servidor do Stremio sem janela, sempre ligado, com correções para a TV, e mais dois serviços opcionais. Um instalador configura tudo.
 
-- `stremio-server.service`: serviço de usuário do systemd que roda o servidor do pacote sem abrir o app.
-- `patch-server.sh`: antes de cada início, gera uma cópia do `server.js` do pacote com duas correções para a TV. A cópia é refeita a cada início, então as correções continuam valendo depois de atualizar o pacote.
-  - Conversão HLS parada aguenta 1 h. O padrão descarta em 120 s, e retomar depois de uma pausa longa falhava.
-  - As legendas saem do `master.m3u8`. O player do webOS trava ao pular no tempo com muitas faixas de legenda, e o app já busca as legendas sozinho.
+**Você precisa de:** um PC Linux com systemd (Fedora, Ubuntu, Debian…), na mesma rede da TV, com `python3` (3.8+), `ffmpeg`, `curl` e o pacote [`stremio-service`](https://www.stremio.com/downloads) instalados.
 
 ```sh
-mkdir -p ~/.stremio-server ~/.config/systemd/user
-cp tools/pc-server/patch-server.sh ~/.stremio-server/ && chmod +x ~/.stremio-server/patch-server.sh
-cp tools/pc-server/stremio-server.service ~/.config/systemd/user/
-systemctl --user daemon-reload && systemctl --user enable --now stremio-server
-loginctl enable-linger "$USER"   # continua rodando sem ninguém logado no PC
+git clone https://github.com/creachec/Stremio-Kai-Timeworn.git
+cd Stremio-Kai-Timeworn
+tools/pc-server/install.sh
 ```
 
-O serviço espera o pacote em `/usr/share/stremio-service/` e o `ffmpeg`/`ffprobe` em `/usr/bin/`. Ajuste os caminhos se for diferente.
+Rode com o seu usuário (não como root). A senha do `sudo` é pedida só para os ajustes do sistema. Para atualizar, baixe a versão nova e rode o instalador de novo: os arquivos que mudaram ganham uma cópia `.bak-<data>` antes de serem trocados.
 
-**Limite as conexões por torrent a 8** (vale para qualquer PC, com ou sem este serviço):
+No fim, o instalador mostra o IP do PC. Coloque esse IP no app da TV em **Ajustes → Servidor de streaming (PC)**, ou use **Procurar na rede** ali mesmo. Vale reservar esse IP para o PC no roteador (DHCP fixo), para ele não mudar.
 
-```sh
-curl -X POST -H 'Content-Type: application/json' -d '{"btMaxConnections":8}' http://127.0.0.1:11470/settings
+O que é instalado:
+
+| Serviço | Porta | O que faz |
+| --- | --- | --- |
+| `stremio-server` | 11470 | Servidor do Stremio, com correções para a TV aplicadas a cada início (continuam valendo depois de atualizar o pacote): conversão parada aguenta 1 h, legendas com acentos certos, todas as faixas de legenda embutidas aparecem e falas do topo da tela ficam no topo. |
+| `kai-downloads` | 11481 | Baixa filmes e séries no PC para ver depois. Tem uma página para pedir downloads pelo celular (`http://IP-DO-PC:11481/`), um addon "Baixados no PC" para o Stremio do PC e do celular (`http://IP-DO-PC:11481/manifest.json`) e ajusta cada arquivo baixado para a TV tocar sem conversão. |
+| `legendas-ia` | 11480 | Addon de legendas traduzidas por IA. Só é instalado se o [Ollama](https://ollama.com/) estiver no PC (ou com `--com-legendas`). |
+
+Ajustes do sistema (com `sudo`; pule com `--sem-sudo`):
+
+- **Limite de conexões do torrent.** Com o padrão do Stremio, o torrent tenta milhares de conexões curtas, que lotam a tabela de conexões (NAT) do roteador ou da operadora, e a internet da casa toda fica lenta. O instalador limita a 8 conexões por torrent e, com `nftables`, segura as conexões novas dentro do PC.
+- **Desligar sozinho.** Se o PC foi ligado à distância para um download e ficou 30 min sem uso, ele se desliga. Ligado na mão, nunca.
+- **Firewall.** Libera as portas acima para a TV, se o `firewalld` ou o `ufw` estiverem ativos.
+
+Outras opções do instalador: `--sem-downloads` (só o servidor do Stremio) e `--sem-legendas`. Configurações opcionais do `kai-downloads` (pasta dos vídeos, espaço máximo) ficam em `~/.config/kai-downloads.env`, criado pelo instalador com as explicações.
+
+Logs: `journalctl --user -u stremio-server -u kai-downloads -f`.
+
+#### No Windows 10/11
+
+O instalador do Windows faz o mesmo: baixa o [Stremio Service](https://github.com/Stremio/stremio-service/releases) oficial (conferido pelo SHA256), aplica as mesmas correções para a TV e instala os downloads. O Python e o ffmpeg, se faltarem, são instalados pelo `winget`. No PowerShell, na pasta do projeto:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\pc-server\windows\install-windows.ps1
 ```
 
-Com o padrão (55), o torrent tenta milhares de conexões curtas com pessoas que não respondem. Isso lota a tabela de conexões (NAT) do roteador ou da operadora, e a internet da casa toda fica lenta, mesmo com pouca banda em uso. Com 8 a internet fica normal, e o download costuma até ficar mais rápido.
+- Tudo fica em `%LOCALAPPDATA%\StremioKai` e liga sozinho quando você **entra no Windows** (tarefa agendada "Stremio Kai", sem janela). Diferente do Linux, o servidor só roda com alguém logado.
+- O Windows pede permissão de administrador uma vez, para liberar as portas da TV no firewall (só na rede **Privada**; se a sua rede estiver como Pública, a TV não acha o PC).
+- Se o PC entrar em suspensão, a TV perde o servidor. Para nunca suspender na tomada: `powercfg /change standby-timeout-ac 0`.
+- Configurações opcionais: `%LOCALAPPDATA%\StremioKai\dados\kai.env`. Logs: `%LOCALAPPDATA%\StremioKai\logs`.
+- Opções: `-SemDownloads`, `-ComLegendas`, `-SemLegendas`, `-SemAdmin` (não mexe no firewall) e `-Desinstalar` (mantém os vídeos e a pasta `dados`).
+- Sem equivalente no Windows: o limitador de conexões do `nftables` (o limite de 8 conexões por torrent continua valendo).
 
 ## Instalação na TV
 
