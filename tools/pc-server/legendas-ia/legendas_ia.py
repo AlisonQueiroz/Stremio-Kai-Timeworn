@@ -46,19 +46,26 @@ CONFIG = {
     # Sem chave ou sem cota, o trabalho segue com os modelos locais.
     "gemini_key_file": os.path.expanduser(os.environ.get("LEGENDAS_IA_GEMINI_KEY", "~/.config/legendas-ia/gemini.key")),
     "gemini_models": [m for m in os.environ.get(
-        "LEGENDAS_IA_GEMINI_MODELS", "gemini-3-flash-preview,gemini-flash-latest,gemini-2.5-flash,gemini-flash-lite-latest").split(",") if m],
+        "LEGENDAS_IA_GEMINI_MODELS", "gemini-3.8-flash,gemini-3.7-flash,gemini-3-flash-preview,gemini-flash-latest").split(",") if m],
     "cloud_batch": 80,
     "cloud_context": 15,
     # Revisão de trocadilhos pelo Gemini depois da tradução. A cota grátis é de ~20 pedidos/dia por modelo,
     # então vai o filme inteiro num pedido só (trechos de até 2500 falas).
-    "puns_chunk": 2500,
-    "puns_context": 0,
+    "puns_chunk": 1500,  # falas por pedido ao achar trocadilhos (só inglês: cabe no limite do agy)
+    "puns_fix_batch": 40,  # casos por pedido ao consertar/conferir
     "puns_models": [m for m in os.environ.get(
-        "LEGENDAS_IA_PUNS_MODELS", "gemini-3-flash-preview,gemini-flash-latest").split(",") if m],
+        "LEGENDAS_IA_PUNS_MODELS", "gemini-3.8-flash,gemini-3.7-flash,gemini-3-flash-preview").split(",") if m],
+    # Antigravity CLI (agy, logado na conta Google AI Pro): vai na frente da API grátis. Usa a mesma cota do
+    # Antigravity interativo, então para quando sobrar menos que a reserva (em %) e deixa o resto para você.
+    "agy": os.path.expanduser(os.environ.get("LEGENDAS_IA_AGY", "~/.gemini/bin/agy")),
+    "agy_model": os.environ.get("LEGENDAS_IA_AGY_MODEL", "gemini-4-neon-medium"),
+    "agy_reserve_weekly": int(os.environ.get("LEGENDAS_IA_AGY_RESERVE_WEEKLY", "30")),
+    "agy_reserve_5h": int(os.environ.get("LEGENDAS_IA_AGY_RESERVE_5H", "25")),
+    "agy_puns_model": os.environ.get("LEGENDAS_IA_AGY_PUNS_MODEL", "gemini-4-neon-high"),  # achar/consertar trocadilhos
     # Cache do servidor do Stremio: o app mostra quais fontes já estão (em parte) baixadas no PC.
     "stremio_cache": os.path.expanduser(os.environ.get("LEGENDAS_IA_STREMIO_CACHE", "~/.stremio-server/stremio-cache")),
 }
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 UA = "Mozilla/5.0 (legendas-ia)"
 os.makedirs(CONFIG["cache"], exist_ok=True)
 
@@ -174,7 +181,77 @@ def gemini_key():
         return ""
 
 
-def gemini_chat(system, user, as_json=True, models=None, timeout=300):
+_agy = {"checked": 0.0, "ok": False}
+_agy_lock = threading.Lock()
+
+
+def agy_ok():
+    """agy instalado, logado e com cota acima da reserva (consulta 'agy usage' no máximo a cada 10 min)."""
+    if not CONFIG["agy_model"] or not os.path.exists(CONFIG["agy"]):
+        return False
+    with _agy_lock:
+        if time.time() - _agy["checked"] < 600:
+            return _agy["ok"]
+        left = {}
+        try:
+            out = subprocess.run([CONFIG["agy"], "usage"], capture_output=True, text=True, timeout=60,
+                                 cwd=agy_dir()).stdout
+            family = "Gemini" if CONFIG["agy_model"].startswith("gemini") else "Claude"  # cada família tem sua cota
+            for line in out.splitlines():
+                p = line.split("\t")
+                if len(p) >= 3 and p[0].startswith(family) and p[2].strip().rstrip("%").isdigit():
+                    left["semana" if "Weekly" in p[1] else "5h"] = int(p[2].strip().rstrip("%"))
+        except (OSError, subprocess.SubprocessError):
+            pass
+        ok = (left.get("semana", -1) >= CONFIG["agy_reserve_weekly"] and left.get("5h", -1) >= CONFIG["agy_reserve_5h"])
+        if ok != _agy["ok"] or not _agy["checked"]:
+            log(f"agy {'disponível' if ok else 'fora'} (cota restante: {left or 'sem login/sem resposta'})")
+        _agy.update(checked=time.time(), ok=ok)
+        return ok
+
+
+def agy_dir():
+    d = os.path.join(CONFIG["cache"], "agy-work")  # pasta vazia: o agente não tem arquivos para mexer
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def agy_chat(system, user, as_json=True, timeout=300, model=None):
+    prompt = (system + "\n\nResponda direto com o resultado pedido, sem usar ferramentas, comandos ou arquivos."
+              + ("\nA resposta é só o JSON, sem ``` nem texto em volta." if as_json else "") + "\n\n" + user)
+    if len(prompt.encode()) > 120_000:
+        raise CloudUnavailable("prompt grande demais para o agy")
+    try:
+        r = subprocess.run([CONFIG["agy"], f"--print={prompt}", "--model", model or CONFIG["agy_model"], "--sandbox",
+                            "--disable-slash-commands", "--output-format", "json", "--print-timeout", f"{timeout}s"],
+                           capture_output=True, text=True, timeout=timeout + 60, cwd=agy_dir())
+        line = next((l for l in reversed(r.stdout.splitlines()) if l.startswith("{")), "")
+        data = json.loads(line) if line else {"error": r.stderr.strip()[:200]}
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        data = {"error": str(e)}
+    if data.get("status") != "SUCCESS":
+        with _agy_lock:  # sem login/cota/erro: fica fora até a próxima checagem de cota
+            _agy.update(checked=time.time(), ok=False)
+        raise CloudUnavailable(f"agy: {data.get('error') or 'falhou'}")
+    text = data.get("response", "").strip()
+    if as_json:
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
+    u = data.get("usage") or {}
+    log(f"agy {model or CONFIG['agy_model']}: {u.get('input_tokens')}+{u.get('output_tokens')} tokens,"
+        f" {data.get('duration_seconds', 0):.0f} s")
+    return text
+
+
+def cloud_available():
+    return bool(gemini_key()) or agy_ok()
+
+
+def gemini_chat(system, user, as_json=True, models=None, timeout=300, agy_model=None):
+    if agy_ok():
+        try:
+            return agy_chat(system, user, as_json, timeout, agy_model)
+        except CloudUnavailable as e:
+            log(f"{e}; usando a API do Gemini")
     key = gemini_key()
     if not key:
         raise CloudUnavailable("sem chave")
@@ -449,7 +526,7 @@ def save(job):
 
 def needs_puns(job):
     """Legenda pronta que ainda não passou pela revisão de trocadilhos (a revisada à mão fica como está)."""
-    return not job.get("puns") and job.get("model") != "revisado (Claude)" and bool(gemini_key())
+    return not job.get("puns") and job.get("model") != "revisado (Claude)" and cloud_available()
 
 
 def load_job(key):
@@ -529,48 +606,92 @@ def run_cloud(job):
         save(job)
 
 
+PUNS_DETECT_PROMPT = (
+    "Você é um tradutor-adaptador sênior de legendas, especialista em humor. Recebe falas de um filme em inglês, "
+    "numeradas. Liste TODOS os jogos de palavras: duplos sentidos (principalmente sexuais/maliciosos, mesmo sutis), "
+    "expressões idiomáticas, trocas de palavra (malapropismos/atos falhos), rimas, palavras inventadas, mal-entendidos "
+    "entre personagens e retomadas de piada. Seja exaustivo: é melhor listar a mais. Responda SOMENTE JSON "
+    "{\"casos\": [{\"falas\": [N, ...], \"explicacao\": \"as leituras no inglês\"}]} com todas as falas envolvidas "
+    "(setup e reações)."
+)
+PUNS_REPERTOIRE = (
+    "Repertório brasileiro de duplo sentido (só quando o ORIGINAL for malicioso): trepar (subir/sexo), comer, dar, "
+    "pau (madeira/pênis), pegar, fisgar, mandar ver, atiçar o fogo, molhado, montar, encaixar, estar no ponto, bom de "
+    "mão. Palavras inventadas, rimas e trocas de palavra viram equivalentes inventados em português."
+)
+PUNS_FIX_PROMPT = PUNS_PROMPT + "\n" + PUNS_REPERTOIRE + (
+    "\nCada caso abaixo já foi identificado (com a explicação do original). Para cada um, decida se a tradução "
+    "atual preserva o jogo; se preservar, não inclua o caso. Na dúvida, não mude. Nunca troque o sentido da fala, "
+    "nunca invente conteúdo e nunca ponha malícia onde o inglês não tem."
+)
+PUNS_VERIFY_PROMPT = (
+    "Você é o revisor final de legendas em português do Brasil. Recebe casos numerados (K) de jogos de palavras, cada "
+    "um com a explicação e, por fala, o inglês, a tradução ATUAL e a PROPOSTA. Aceite um caso só se TODAS as "
+    "propostas dele: mantêm o sentido do original; não inventam conteúdo; não forçam malícia que o inglês não tem; "
+    "soam naturais; e preservam o jogo de palavras melhor que a atual. Na dúvida, rejeite. Responda SOMENTE JSON "
+    "{\"aceitos\": [K, ...]}."
+)
+
+
+def puns_json(system, user, model):
+    # Só modelos fortes na API: os "lite" não acham trocadilhos. CloudUnavailable sobe: o worker decide.
+    return json.loads(gemini_chat(system, user, models=CONFIG["puns_models"], timeout=900, agy_model=model))
+
+
 def review_puns(job, apply=True):
-    """Passada do Gemini só nos trocadilhos: lê o filme em trechos (EN + PT atual) e reescreve as falas cujo jogo
-    de palavras se perdeu. Roda depois da tradução, seja ela do Gemini ou dos modelos locais."""
+    """Revisão dos trocadilhos em três passos, depois da tradução (do Gemini ou dos modelos locais):
+    1) acha os jogos de palavras lendo só o inglês (a tradução 'limpa' esconde o que se perdeu);
+    2) conserta cada caso com as falas vizinhas (EN + PT); 3) um revisor aceita só o que ficou claramente melhor."""
     cues = job["cues"]
     total = len(cues)
-    size, ctx = CONFIG["puns_chunk"], CONFIG["puns_context"]
     current = [best_text(job, i) for i in range(total)]
-    changes = {}
-    for start in range(0, total, size):
-        end = min(total, start + size)
-        lo, hi = max(0, start - ctx), min(total, end + ctx)
-        lines = [f"{i + 1} | EN: {cues[i]['text'].replace(chr(10), ' / ')} | PT: {current[i].replace(chr(10), ' / ')}"
-                 for i in range(lo, hi)]
-        g = glossary_text(job)
-        user = (g + "\n\n" if g else "") + (
-            f"Conserte só falas de {start + 1} a {end}; as outras são contexto.\n\n") + "\n".join(lines)
-        # Só modelos fortes: os "lite" não acham trocadilhos. CloudUnavailable sobe: o worker decide.
-        data = json.loads(gemini_chat(PUNS_PROMPT, user, models=CONFIG["puns_models"], timeout=900))
-        for caso in data.get("casos") or []:
-            falas = caso.get("falas") or {}
+    g = glossary_text(job)
+    head = g + "\n\n" if g else ""
+    en = lambda i: cues[i]["text"].replace(chr(10), " / ")  # noqa: E731
+    cases = []
+    for start in range(0, total, CONFIG["puns_chunk"]):
+        lines = "\n".join(f"{i + 1} | {en(i)}" for i in range(start, min(total, start + CONFIG["puns_chunk"])))
+        for c in puns_json(PUNS_DETECT_PROMPT, head + lines, CONFIG["agy_puns_model"]).get("casos") or []:
+            ids = sorted({int(f) - 1 for f in c.get("falas") or [] if str(f).isdigit() and 0 < int(f) <= total})
+            if ids:
+                cases.append({"ids": ids, "explicacao": str(c.get("explicacao", ""))})
+    log(f"trocadilhos: {len(cases)} casos achados")
+    proposals = []  # [(explicacao, {i: nova})]
+    for k in range(0, len(cases), CONFIG["puns_fix_batch"]):
+        blocks = []
+        for c in cases[k:k + CONFIG["puns_fix_batch"]]:
+            near = sorted({j for i in c["ids"] for j in range(i - 2, i + 3) if 0 <= j < total})
+            blocks.append(f"CASO: {c['explicacao']}\n" + "\n".join(
+                f"{j + 1} | EN: {en(j)} | PT: {current[j].replace(chr(10), ' / ')}" for j in near))
+        for caso in puns_json(PUNS_FIX_PROMPT, head + "\n\n".join(blocks), CONFIG["agy_puns_model"]).get("casos") or []:
             ok = {}
-            for k, v in falas.items():
-                try:
-                    i = int(k) - 1
-                except ValueError:
-                    continue
+            for f, v in (caso.get("falas") or {}).items():
+                i = int(f) - 1 if str(f).isdigit() else -1
                 v = str(v).strip()
-                # aceita também falas do contexto vizinho (a reação pode estar logo depois do trecho)
-                if lo <= i < hi and v and not looks_bad(cues[i]["text"], v):
+                if 0 <= i < total and v and v != current[i] and not looks_bad(cues[i]["text"], v):
                     ok[i] = v
             if ok:
-                log(f"trocadilho: {str(caso.get('explicacao', ''))[:160]} -> falas {', '.join(str(i + 1) for i in sorted(ok))}")
+                proposals.append((str(caso.get("explicacao", "")), ok))
+    changes = {}
+    for k in range(0, len(proposals), CONFIG["puns_fix_batch"]):
+        part = proposals[k:k + CONFIG["puns_fix_batch"]]
+        user = "\n\n".join(f"K={n}: {exp}\n" + "\n".join(
+            f"{i + 1} | EN: {en(i)} | ATUAL: {current[i].replace(chr(10), ' / ')} | PROPOSTA: {v.replace(chr(10), ' / ')}"
+            for i, v in sorted(ok.items())) for n, (exp, ok) in enumerate(part))
+        aceitos = {int(x) for x in puns_json(PUNS_VERIFY_PROMPT, user, CONFIG["agy_model"]).get("aceitos") or []
+                   if str(x).isdigit()}
+        for n, (exp, ok) in enumerate(part):
+            if n in aceitos:
+                log(f"trocadilho: {exp[:160]} -> falas {', '.join(str(i + 1) for i in sorted(ok))}")
                 changes.update(ok)
-                for i, v in ok.items():
-                    current[i] = v
+    log(f"trocadilhos: {len(proposals)} propostas, {len(changes)} falas aceitas")
     if apply:
         rf = job.setdefault("refined", [])
         while len(rf) < total:
             rf.append(best_text(job, len(rf)))
         for i, v in changes.items():
             rf[i] = v
-        job["puns"] = {"at": time.time(), "lines": len(changes)}
+        job["puns"] = {"at": time.time(), "lines": len(changes), "cases": len(cases)}
     return changes
 
 
@@ -612,7 +733,7 @@ def worker():
                     job["refined"] = list(job["translated"][:upto])
                 run_stage(job, "refined", "refine")
                 job["stage"] = "final"
-            if job.get("stage") == "final" and not job.get("puns") and gemini_key():
+            if job.get("stage") == "final" and not job.get("puns") and cloud_available():
                 job["stage"] = "puns"
                 save(job)
             if job.get("stage") == "puns":
