@@ -87,7 +87,7 @@ O que é instalado:
 
 Ajustes do sistema (com `sudo`; pule com `--sem-sudo`):
 
-- **Limite de conexões do torrent.** Com o padrão do Stremio, o torrent tenta milhares de conexões curtas, que lotam a tabela de conexões (NAT) do roteador ou da operadora, e a internet da casa toda fica lenta. O instalador limita a 8 conexões por torrent e, com `nftables`, segura as conexões novas dentro do PC.
+- **Proteção da internet da casa.** O torrent roda sem limite de conexões, porque assim o filme começa bem antes. Só que muitas conexões podem lotar a tabela (NAT) do roteador ou da operadora e travar a internet da casa. Por isso, com `nftables`, o serviço `kai-net-guard` vigia a internet: se ela falhar por uns 20 s com torrent aberto, ele segura as conexões novas até ela voltar e desce um degrau (sem limite → 55 → 24 → 24 com filtro → 8 com filtro). Depois de 24 h sem queda, sobe um. O registro fica em `~/.stremio-server/net-guard/guarda.log`. Sem `sudo` ou sem `nftables`, vale um limite fixo de 8 conexões por torrent. Para desligar: `systemctl --user disable --now kai-net-guard` (volta para 24 com filtro).
 - **Desligar sozinho.** Se o PC foi ligado à distância para um download e ficou 30 min sem uso, ele se desliga. Ligado na mão, nunca.
 - **Firewall.** Libera as portas acima para a TV, se o `firewalld` ou o `ufw` estiverem ativos.
 
@@ -108,7 +108,7 @@ powershell -ExecutionPolicy Bypass -File tools\pc-server\windows\install-windows
 - Se o PC entrar em suspensão, a TV perde o servidor. Para nunca suspender na tomada: `powercfg /change standby-timeout-ac 0`.
 - Configurações opcionais: `%LOCALAPPDATA%\StremioKai\dados\kai.env`. Logs: `%LOCALAPPDATA%\StremioKai\logs`.
 - Opções: `-SemDownloads`, `-ComLegendas`, `-SemLegendas`, `-SemAdmin` (não mexe no firewall) e `-Desinstalar` (mantém os vídeos e a pasta `dados`).
-- Sem equivalente no Windows: o limitador de conexões do `nftables` (o limite de 8 conexões por torrent continua valendo).
+- Sem equivalente no Windows: a proteção automática da internet (no Windows vale o limite fixo de 8 conexões por torrent).
 
 ## Instalação na TV
 

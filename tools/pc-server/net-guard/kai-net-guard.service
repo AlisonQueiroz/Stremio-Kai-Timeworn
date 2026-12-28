@@ -1,0 +1,14 @@
+[Unit]
+Description=Proteção da internet de casa - desce o limite de conexões do torrent se a internet cair (Stremio Kai Timeworn)
+After=stremio-server.service
+
+[Service]
+# Opcional: GUARD_MODEM=IP do modem, para o registro dizer se ele respondia na hora da queda.
+EnvironmentFile=-%h/.config/kai-net-guard.env
+ExecStart=/usr/bin/python3 %h/.stremio-server/net-guard/net_guard.py
+ExecStopPost=-/usr/bin/python3 %h/.stremio-server/net-guard/net_guard.py parado
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

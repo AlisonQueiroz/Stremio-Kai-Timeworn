@@ -5,8 +5,20 @@
 # Roda como root (sudo, sem senha pela regra em /etc/sudoers.d/kai-stremio), reaplicado a cada inicio do
 # stremio-server.service (ExecStartPost), porque o cgroup muda a cada reinicio.
 # Instalado em /usr/local/sbin/stremio-conn-limit pelo install.sh.
+# Uso: stremio-conn-limit [on|off|block]   on (padrao) = 8 conexoes novas/s; off = sem filtro; block = nenhuma nova
+MODE="${1:-on}"
 USER_ID="${SUDO_UID:-$(id -u)}"
 CG="user.slice/user-$USER_ID.slice/user@$USER_ID.service/app.slice/stremio-server.service"
+case "$MODE" in
+  on) TCP="limit rate over 8/second burst 16 packets"; UDP="limit rate over 8/second burst 20 packets" ;;
+  block) TCP=""; UDP="" ;;
+  off) nft -f - <<NFT
+table inet stremio_limit
+delete table inet stremio_limit
+NFT
+    exit $? ;;
+  *) echo "uso: $0 [on|off|block]" >&2; exit 2 ;;
+esac
 nft -f - <<NFT
 table inet stremio_limit
 delete table inet stremio_limit
@@ -14,8 +26,8 @@ table inet stremio_limit {
   chain out {
     type filter hook output priority 0; policy accept;
     socket cgroupv2 level 5 "$CG" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8 } accept
-    socket cgroupv2 level 5 "$CG" tcp flags & (syn | ack) == syn ct state new limit rate over 8/second burst 16 packets counter drop
-    socket cgroupv2 level 5 "$CG" meta l4proto udp ct state new limit rate over 8/second burst 20 packets counter drop
+    socket cgroupv2 level 5 "$CG" tcp flags & (syn | ack) == syn ct state new $TCP counter drop
+    socket cgroupv2 level 5 "$CG" meta l4proto udp ct state new $UDP counter drop
   }
 }
 NFT

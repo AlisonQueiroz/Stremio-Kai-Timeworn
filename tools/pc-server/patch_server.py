@@ -17,6 +17,7 @@ Correções:
     faixas maior que isso -> faixas sumiam. Primeiro pedaço de 1 MB.
  7. códigos ASS em legendas de addon ("{\\an8}Mate-os."): somem; falas {\\an7-9} vão para o topo da tela.
  8. falas sobrepostas viram um bloco só (a fala do topo não fica subindo e descendo no Stremio do PC).
+ 9. mudar btMaxConnections em /settings vale na hora, também nos torrents já abertos (antes só nos novos).
 """
 import os
 import sys
@@ -52,6 +53,16 @@ PATCHES = [
     ("legenda de addon: falas sobrepostas",
      'handle.tracks.forEach((function(track, i) {',
      'kaiFlatten(handle.tracks).forEach((function(track, i) {'),
+    ("limite de conexoes vale na hora - funcao",
+     "EngineFS.list = listEngines,",
+     "EngineFS.kaiLimit = function(n) { Object.keys(engines).forEach((function(h) { var s = engines[h] && engines[h].swarm; "
+     "if (s && s.connections && s.size !== n) { s.size = n; "
+     "s.connections.slice().sort((function(a, b) { return !!a.connecting - !!b.connecting; })).slice(n).forEach((function(c) { c.destroy(); })); "
+     "for (var i = Math.min(s.queued || 0, n - s.connections.length, 500); i > 0; i--) s._drain(); } })); }, EngineFS.list = listEngines,"),
+    ("limite de conexoes vale na hora - chamada",
+     "settings.extend(req.body), cache.setOptionValues(settings), settings.save(",
+     "settings.extend(req.body), enginefs.kaiLimit && settings.btMaxConnections > 0 && enginefs.kaiLimit(settings.btMaxConnections), "
+     "cache.setOptionValues(settings), settings.save("),
 ]
 
 

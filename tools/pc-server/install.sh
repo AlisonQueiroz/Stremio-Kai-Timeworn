@@ -2,6 +2,7 @@
 # Instala (ou atualiza) a parte do PC do Stremio Kai Timeworn num PC Linux com systemd:
 #   - stremio-server: servidor do Stremio sem janela, sempre ligado, com as correções para a TV;
 #   - kai-downloads: baixa filmes/séries no PC para ver depois (página, addon do Stremio, conversões para a TV);
+#   - kai-net-guard: se a internet cair com torrent rodando, desce o limite de conexões (precisa de sudo e nftables);
 #   - legendas-ia (opcional): addon de legendas traduzidas por IA (precisa do Ollama).
 # Pode rodar de novo para atualizar: arquivos que mudaram ganham uma cópia .bak-<data> antes de serem trocados.
 #
@@ -16,6 +17,7 @@ STAMP=$(date +%Y-%m-%d-%H%M%S)
 WITH_DL=1
 WITH_IA=auto
 WITH_SUDO=1
+GUARD=0
 
 for a in "$@"; do
   case "$a" in
@@ -23,7 +25,7 @@ for a in "$@"; do
     --com-legendas) WITH_IA=1 ;;
     --sem-legendas) WITH_IA=0 ;;
     --sem-sudo) WITH_SUDO=0 ;;
-    -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Opção desconhecida: $a (use --help)" >&2; exit 2 ;;
   esac
 done
@@ -130,7 +132,7 @@ fi
 # ---------- 4. Partes que precisam de sudo ----------
 say "4/6 Ajustes do sistema (pede a senha do sudo)"
 if [ "$WITH_SUDO" = 0 ]; then
-  echo "  pulado (--sem-sudo). Sem isso: sem limite de conexões do torrent e o PC não se desliga sozinho."
+  echo "  pulado (--sem-sudo). Sem isso: torrent limitado a 8 conexões (filme demora mais para começar) e o PC não se desliga sozinho."
 elif ! command -v sudo >/dev/null; then
   echo "  pulado: sudo não encontrado."
 else
@@ -138,9 +140,10 @@ else
   if command -v nft >/dev/null; then
     sudo install -m 755 "$HERE/stremio-conn-limit" /usr/local/sbin/stremio-conn-limit
     rules+=("/usr/local/sbin/stremio-conn-limit")
-    echo "  limitador de conexões do torrent instalado (não lota o roteador)"
+    GUARD=1
+    echo "  filtro de conexões do torrent instalado (usado só se a internet cair)"
   else
-    echo "  sem nftables: limitador de conexões não instalado (o limite de 8 por torrent abaixo ainda vale)"
+    echo "  sem nftables: sem a proteção automática; o torrent fica limitado a 8 conexões"
   fi
   if [ "$WITH_DL" = 1 ]; then
     rules+=("$(command -v systemctl) poweroff")
@@ -173,9 +176,26 @@ fi
 # ---------- 5. Configuração do servidor do Stremio ----------
 say "5/6 Esperando o servidor do Stremio responder"
 if curl -fs --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null http://127.0.0.1:11470/settings; then
-  # Com o padrão (55 conexões por torrent), a tabela de conexões do roteador lota e a internet da casa fica lenta.
-  curl -fsS -X POST -H 'Content-Type: application/json' -d '{"btMaxConnections":8}' \
-    -o /dev/null http://127.0.0.1:11470/settings && echo "  ok; limite de 8 conexões por torrent aplicado"
+  # O filtro precisa funcionar sem pedir senha (é a proteção que usa); se não funcionar, fica o limite baixo.
+  if [ "$GUARD" = 1 ] && ! sudo -k -n /usr/local/sbin/stremio-conn-limit on 2>/dev/null; then
+    GUARD=0
+    echo "  AVISO: o filtro de conexões não funciona neste PC; sem a proteção automática"
+  fi
+  if [ "$GUARD" = 0 ] && systemctl --user is-active -q kai-net-guard; then
+    echo "  proteção automática da internet já instalada; mantida como está"
+  elif [ "$GUARD" = 1 ]; then
+    # Sem limite, com a proteção: o filme começa bem antes, e o limite só desce se a internet da casa cair.
+    put "$HERE/net-guard/net_guard.py" "$DEST/net-guard/net_guard.py" 644
+    put "$HERE/net-guard/kai-net-guard.service" "$UNITS/kai-net-guard.service" 644
+    systemctl --user daemon-reload
+    systemctl --user enable kai-net-guard >/dev/null 2>&1
+    systemctl --user restart kai-net-guard
+    echo "  ok; torrent sem limite de conexões, com proteção automática se a internet cair"
+  else
+    # Sem a proteção, fica o limite baixo: muitas conexões podem lotar a tabela do roteador e travar a internet da casa.
+    curl -fsS -X POST -H 'Content-Type: application/json' -d '{"btMaxConnections":8}' \
+      -o /dev/null http://127.0.0.1:11470/settings && echo "  ok; limite de 8 conexões por torrent aplicado"
+  fi
 else
   echo "  AVISO: o servidor não respondeu. Veja o log: journalctl --user -u stremio-server -n 50"
 fi
