@@ -74,7 +74,7 @@ CONFIG = {
     "test_seconds": 25,     # tempo de teste por fonte
     "stall_seconds": 900,   # sem nenhum byte por esse tempo: troca de fonte
 }
-VERSION = "1.24.0"
+VERSION = "1.24.1"
 UA = "Mozilla/5.0 (kai-downloads)"
 DEFAULT_TRACKERS = [
     "tracker:udp://tracker.opentrackr.org:1337/announce",
@@ -1944,8 +1944,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if head:
             return
-        # O player da LG se apresenta como "GStreamer ... LG NetCast.TV".
-        patches = tv_patches(p) if p.endswith(".mkv") and not dl and "LG NetCast" in (self.headers.get("User-Agent") or "") else []
+        # O player da LG se apresenta como "GStreamer ... LG NetCast.TV" ou, no app web, com o nome do navegador ("Web0S").
+        patches = tv_patches(p) if p.endswith(".mkv") and not dl and re.search("LG NetCast|Web0S", self.headers.get("User-Agent") or "") else []
         active_streams[0] += 1
         with open(p, "rb") as f:
             f.seek(start)
