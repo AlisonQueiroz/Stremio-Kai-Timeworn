@@ -107,6 +107,7 @@ function PlayerView(opts) {
   let addonSubs = null;
   let currentSub = { kind: 'off' };
   let currentAudio = null;
+  let audioLost = false; // o vídeo reabriu e voltou ao áudio padrão: aplicar de novo o escolhido
   let triedTranscode = false;
 
   // Arquivos que a TV já não conseguiu tocar direto: com a conversão automática ligada, a próxima vez já
@@ -184,6 +185,8 @@ function PlayerView(opts) {
     segments = [];
     segmentsLoaded = false;
     nativeOffDone = false;
+    currentAudio = null; // outro arquivo: a ordem das faixas pode mudar
+    audioLost = false;
     hideSkip();
     server
       .toPlayable(stream, seriesInfo())
@@ -454,6 +457,7 @@ function PlayerView(opts) {
       scheduleAudioPick();
     }
     hasPlayed = true;
+    if (audioLost) restoreAudio(8);
     showSpinner(false);
     message('');
     updatePlayBtn();
@@ -866,6 +870,7 @@ function PlayerView(opts) {
   function reopenAt(pos) {
     showSpinner(true);
     toast(t('Reconectando ao vídeo...'));
+    audioLost = currentAudio !== null;
     pendingStart = Math.max(0, pos - 1) * 1000;
     if (isTranscoding()) {
       try {
@@ -951,6 +956,7 @@ function PlayerView(opts) {
 
   function transcode() {
     triedTranscode = true;
+    audioLost = currentAudio !== null;
     const base = server.baseUrl();
     const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
     const q = ['mediaURL=' + encodeURIComponent(mediaUrl)];
@@ -1085,6 +1091,7 @@ function PlayerView(opts) {
   }
 
   function selectEmbeddedAudio(index) {
+    audioLost = false;
     const native = videoEl.audioTracks;
     if (native && native.length > index) {
       for (let i = 0; i < native.length; i++) native[i].enabled = i === index;
@@ -1096,6 +1103,18 @@ function PlayerView(opts) {
     luna('luna://com.webos.media', 'selectTrack', { mediaId: id, type: 'audio', index: index })
       .then(() => (currentAudio = index))
       .catch((e) => toast(t('Falha ao trocar áudio: {msg}', { msg: e.message })));
+  }
+
+  // Depois de reabrir o vídeo: o mediaId novo pode demorar um pouco para aparecer.
+  function restoreAudio(tries) {
+    if (!alive || !audioLost) return;
+    const native = videoEl.audioTracks;
+    if (!(native && native.length > currentAudio) && !mediaId()) {
+      if (tries > 1) setTimeout(() => restoreAudio(tries - 1), 500);
+      return;
+    }
+    audioLost = false;
+    selectEmbeddedAudio(currentAudio);
   }
 
   // O player da TV às vezes liga sozinho a legenda padrão do MKV; desliga assim que houver mediaId.
