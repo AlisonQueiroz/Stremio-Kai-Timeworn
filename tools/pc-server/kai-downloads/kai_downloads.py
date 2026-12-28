@@ -74,7 +74,7 @@ CONFIG = {
     "test_seconds": 25,     # tempo de teste por fonte
     "stall_seconds": 900,   # sem nenhum byte por esse tempo: troca de fonte
 }
-VERSION = "1.24.1"
+VERSION = "1.24.2"
 UA = "Mozilla/5.0 (kai-downloads)"
 DEFAULT_TRACKERS = [
     "tracker:udp://tracker.opentrackr.org:1337/announce",
@@ -1531,8 +1531,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def body(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        return json.loads(self.rfile.read(n) or b"{}")
+        return json.loads(self.raw or b"{}")
 
     def do_GET(self):
         path = urllib.parse.unquote(self.path.split("?")[0])
@@ -1963,6 +1962,8 @@ class Handler(BaseHTTPRequestHandler):
                 active_streams[0] -= 1
 
     def do_POST(self):
+        # Lê sempre o corpo: o que sobra na conexão estraga o próximo pedido ("Unsupported method ('{}GET')").
+        self.raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         path = urllib.parse.unquote(self.path.split("?")[0])
         try:
             if path == "/downloads":
