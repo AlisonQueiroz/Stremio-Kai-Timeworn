@@ -8,6 +8,7 @@ import * as downloads from '../api/downloads.js';
 import * as wake from '../api/wake.js';
 import * as hero from '../api/hero.js';
 import * as store from '../lib/store.js';
+import { fixSymbols } from '../lib/glyphs.js';
 import { toast, spinnerLine, menu, fmtTime } from '../ui.js';
 import * as router from '../router.js';
 import { openPlayer } from './player.js';
@@ -247,7 +248,7 @@ function DetailsView(type, id, opts) {
     const opts = [
       { label: t('Baixar selecionados ({n})', { n: count }), value: '__ok' },
       { label: t('Outra temporada...'), value: '__season' },
-    ].concat(vids.map((v) => ({ label: (selected[v.id] ? '☑ ' : '☐ ') + epLabel(v), value: v.id, checked: !!selected[v.id] })));
+    ].concat(vids.map((v) => ({ label: (selected[v.id] ? '● ' : '○ ') + epLabel(v), value: v.id, checked: !!selected[v.id] })));
     menu(t('Escolher episódios'), opts, {
       onPick: (id) => {
         if (id === '__ok') {
@@ -938,7 +939,7 @@ function DetailsView(type, id, opts) {
     function measureSpeeds() {
       if (measuring) {
         stopRequested = true;
-        speedBtn.textContent = '⏹ ' + t('Parando...');
+        speedBtn.textContent = '■ ' + t('Parando...');
         measureProgress();
         return;
       }
@@ -967,7 +968,7 @@ function DetailsView(type, id, opts) {
       run.queue = queue;
       run.inflight = [];
       run.shownSecs = Infinity;
-      speedBtn.textContent = '⏹ ' + t('Parar medição');
+      speedBtn.textContent = '■ ' + t('Parar medição');
       queue.forEach((el) => {
         delete el.__speed;
         setSpeedTag(el, t('na fila'));
@@ -1109,8 +1110,8 @@ function DetailsView(type, id, opts) {
         },
       },
       [
-        h('div.s-addon', { text: (s.name || s.addon || '').trim() }),
-        h('div.s-body', null, [h('div.s-title', { text: (s.title || s.description || '').trim().replace(/\u2699\uFE0F?/g, '·') }), h('div.s-tags', null, tags)]),
+        h('div.s-addon', { text: fixSymbols(s.name || s.addon).trim() }),
+        h('div.s-body', null, [h('div.s-title', { text: fixSymbols(s.title || s.description).trim() }), h('div.s-tags', null, tags)]),
       ]
     );
     item.__stream = s;

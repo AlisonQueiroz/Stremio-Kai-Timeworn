@@ -87,7 +87,7 @@ export function DownloadsView() {
     if (codes.length) tags.push(h('span.s-tag', { text: codes.length > 1 ? codes[0] + ' a ' + codes[codes.length - 1] : codes[0] }));
     if (size && sec.id === 'ready') tags.push(h('span.s-tag', { text: downloads.fmtBytes(size) }));
     const r = h('div.stream.dl-group', { focusable: true, onSelect: () => groupActions(sec, g, isOpen) }, [
-      h('div.s-addon', { text: (isOpen ? '▾ ' : '▸ ') + t(isOpen ? 'Esconder' : 'Ver episódios') }),
+      h('div.s-addon', { text: (isOpen ? '▼ ' : '► ') + t(isOpen ? 'Esconder' : 'Ver episódios') }),
       h('div.s-body', null, [h('div.s-title', { text: g.title }), h('div.s-tags', null, tags)]),
     ]);
     r.__key = 'g:' + sec.id + ':' + g.id;

@@ -6,6 +6,7 @@ import { luna, hasLuna, closeHeavyBackgroundApps } from '../lib/luna.js';
 import * as subs from '../lib/subs.js';
 import * as substyle from '../lib/substyle.js';
 import * as store from '../lib/store.js';
+import { fixSymbols } from '../lib/glyphs.js';
 import * as downloads from '../api/downloads.js';
 import { log } from '../lib/log.js';
 import { getText, getJSON } from '../lib/http.js';
@@ -1388,8 +1389,8 @@ function PlayerView(opts) {
 
   function sourcesMenu() {
     const list = (opts.streams || []).map((s, i) => ({
-      label: ((s.name || s.addon || '') + '').replace(/\n/g, ' '),
-      sub: ((s.title || s.description || '') + '').replace(/\n/g, ' · '),
+      label: fixSymbols(s.name || s.addon).replace(/\n/g, ' '),
+      sub: fixSymbols(s.title || s.description).replace(/\n/g, ' · '),
       value: i,
       checked: s === stream,
     }));
