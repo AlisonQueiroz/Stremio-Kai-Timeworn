@@ -1,4 +1,4 @@
-// Legendas no player de verdade, num navegador sem janela, com addons e servidor do PC de mentira.
+// Legendas e ponto de início no player de verdade, num navegador sem janela, com addons e servidor do PC de mentira.
 // Rodar: npm run test:player [parte do nome]. Usa o Edge do Windows, ou o navegador (Chromium) de BROWSER.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -70,6 +70,7 @@ function answer(port, u, send) {
   if (port === 5298 && u.startsWith('/tracks/')) return setTimeout(() => json([{ type: 'video', codec: 'H264' }, { type: 'audio', lang: 'eng', codec: 'AAC' }, { type: 'text', lang: 'eng', codec: 'SRT', label: '' }]), 1500);
   if (port === 11481 && u === '/downloads.json') return json({ items: [{ key: KEY, status: 'ready', tv_direct: true, source: SPARKS + '\n8 GB' }] });
   if (port === 11481 && u.startsWith('/track/')) return text(srt(FULL, 'REF'));
+  if (port === 5298 && u.endsWith('/create')) return setTimeout(() => json({ guessedFileIdx: 0 }), 2500);
   if (www[u]) return send(200, u === '/' ? 'text/html' : 'text/javascript', www[u]);
   send(404, 'text/plain', '');
 }
@@ -77,7 +78,7 @@ const servers = [5298, 5299, 11480, 11481].map((port) =>
   http
     .createServer((q, r) =>
       answer(port, decodeURIComponent(q.url), (code, type, body) => {
-        r.writeHead(code, { 'Content-Type': type, 'Access-Control-Allow-Origin': '*' });
+        r.writeHead(code, { 'Content-Type': type, 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' });
         r.end(body);
       })
     )
@@ -122,6 +123,8 @@ await cdp('Page.enable');
 
 const source = (name, file = 'v') => ({ behaviorHints: { filename: name }, name: name, title: name, url: `http://${IP}:5299/${file}.mkv` });
 const BLURAY = source(SPARKS + '.mkv');
+// Sem o número do arquivo: o servidor do PC leva 2,5 s para dizer o endereço.
+const TORRENT = { name: 'TORRENT', title: 'TORRENT', infoHash: 'a'.repeat(40), sources: [] };
 const DOWNLOAD = { ...BLURAY, url: `http://${IP}:11481/files/${KEY}` };
 
 async function open(o) {
@@ -237,6 +240,27 @@ const CASES = {
     await open({ addons: ['two'], streams: [{ name: 'Baixado\nno PC', description: '1080p · Áudio ENG · 8.0 GB', url: DOWNLOAD.url }] });
     await shows('S131');
     assert.ok((await subsMenu()).some((x) => /^\* BluRay · SPARKS \/\/ Combina/.test(x)));
+  },
+  async 'trocar de fonte antes de começar não perde o ponto'() {
+    await open({ addons: [], startTime: 1200000, streams: [BLURAY, TORRENT] });
+    await sleep(100);
+    await click('Fontes');
+    await click('TORRENT');
+    await until(async () => (await run('K.opened')).length === 2, 8000);
+    await sleep(1500);
+    assert.deepEqual(await run('K.jumps'), [1200]);
+  },
+  async 'avançar enquanto a outra fonte abre vale para ela'() {
+    await open({ addons: [], streams: [BLURAY, TORRENT] });
+    await sleep(1500);
+    await run('K.at(1500)');
+    await click('Fontes');
+    await click('TORRENT');
+    await sleep(100);
+    await run("(() => { const e = new Event('keydown', { bubbles: true }); e.keyCode = 417; document.body.dispatchEvent(e); })()");
+    await until(async () => (await run('K.opened')).length === 2, 8000);
+    await sleep(1500);
+    assert.deepEqual(await run('K.jumps'), [1510, 1510]);
   },
 };
 
