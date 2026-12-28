@@ -542,13 +542,13 @@ function DetailsView(type, id, opts) {
     const filterBtn = h('div.btn.small', { focusable: true, text: t('Todos') + ' ›', onSelect: () => filterMenu() });
     const speedBtn = h('div.btn.small', { focusable: true, text: '⚡ ' + t('Medir velocidade'), onSelect: () => measureSpeeds() });
     const sortBtn = h('div.btn.small', { focusable: true, text: '', onSelect: () => sortMenu() });
-    panel.appendChild(h('div.panel-head', { 'data-group': '' }, [h('h2', { text: head }), speedBtn, sortBtn, filterBtn]));
+    panel.appendChild(h('div.panel-head.stacked', { 'data-group': '' }, [h('h2', { text: head }), speedBtn, sortBtn, filterBtn]));
     const sub = h('div.panel-sub');
     const barFill = h('i');
     panel.appendChild(sub);
     panel.appendChild(h('div.load-bar', null, barFill));
     const list = h('div.list', { 'data-scroll-y': '', 'data-pad-y': '120', 'data-group': '', 'data-vertical': '' });
-    list.style.top = '178px';
+    list.style.top = '242px';
     panel.appendChild(list);
     const srcs = addons
       .withResource('stream', meta.type, video.id)
@@ -1110,7 +1110,7 @@ function DetailsView(type, id, opts) {
       },
       [
         h('div.s-addon', { text: (s.name || s.addon || '').trim() }),
-        h('div.s-body', null, [h('div.s-title', { text: (s.title || s.description || '').trim() }), h('div.s-tags', null, tags)]),
+        h('div.s-body', null, [h('div.s-title', { text: (s.title || s.description || '').trim().replace(/\u2699\uFE0F?/g, '·') }), h('div.s-tags', null, tags)]),
       ]
     );
     item.__stream = s;
