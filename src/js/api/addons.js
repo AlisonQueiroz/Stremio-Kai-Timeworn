@@ -79,7 +79,7 @@ let pcSubs = null;
 let pcSubsCheckedAt = 0;
 
 export function discoverPcSubtitles() {
-  // baseUrl() normaliza o endereço salvo ("192.168.68.121", "192.168.68.121:11470", "http://...").
+  // baseUrl() normaliza o endereço salvo ("192.168.0.10", "192.168.0.10:11470", "http://...").
   const m = server.baseUrl().match(/^(https?:\/\/[^/:]+)/);
   if (!m || Date.now() - pcSubsCheckedAt < 5 * 60 * 1000) return Promise.resolve(pcSubs);
   pcSubsCheckedAt = Date.now();
