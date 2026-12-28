@@ -19,7 +19,7 @@ export const WEIGHTS = {
 
 const LANG_END = /[._ \-\[(]+(pt[-_ ]?br|pob|ptb|pb|por(tuguese)?|pt|br|eng?|english|brazil\w*|portugu[eê]s\w*|legendado|forced|for[cç]ad[ao]|sdh|hi|cc|utf-?8)[\])]*([._ -]+#?\d{1,2})?$/i;
 const EXT = /\.(srt|ass|ssa|vtt|sub|mkv|mp4|avi|m4v|ts|webm|mov|wmv)$/i;
-const RELEASE_MARK = /\d{3,4}[pi]\b|[xh][. ]?26[45]|hevc|xvid|divx|blu-?ray|b[dr]rip|web|hdtv|dvd|remux|s\d{1,2}e\d{1,3}/i;
+const RELEASE_MARK = /\d{3,4}[pi]\b|[xh][. ]?26[45]|hevc|xvid|divx|blu[-. ]?ray|b[dr]rip|web|hdtv|dvd|remux|s\d{1,2}e\d{1,3}/i;
 const NOT_GROUP = /^(dl|rip|ray|hd|hdr|ts|ma|x|es|\d{1,2})$/i;
 
 function bare(name) {
@@ -37,13 +37,13 @@ function groupOf(name) {
   const m = s.match(/-([A-Za-z0-9]{2,20})(?:[._ ]?\[[^\]]*\])?$/) || s.match(/\[([A-Za-z0-9]{3,15})(?:\.[A-Za-z]{2,3})?\]$/) || s.match(/\([^()]* ([A-Za-z0-9]{3,15})\)$/);
   if (!m || NOT_GROUP.test(m[1]) || !RELEASE_MARK.test(s.slice(0, m.index + (m[0][0] === '(' ? m[0].length : 0)))) return '';
   // "(1080p BluRay x265)": a última palavra é o formato, não o grupo.
-  return (/\d/.test(m[1]) && RELEASE_MARK.test(m[1])) || /^(web|blu-?ray|hdtv|hevc|xvid|divx|dvd|remux|[bd][rv]?d?rip|aac|ac3|dts|ddp?|10bit)$/i.test(m[1]) ? '' : m[1];
+  return (/\d/.test(m[1]) && RELEASE_MARK.test(m[1])) || /^(web|blu[-. ]?ray|hdtv|hevc|xvid|divx|dvd|remux|[bd][rv]?d?rip|aac|ac3|dts|ddp?|10bit)$/i.test(m[1]) ? '' : m[1];
 }
 
 // Tipos de fonte citados. Os nomes soltos (WEB, CAM, TS) só em maiúsculas, para não confundir com o título.
 const SOURCES = [
   ['cam', /\btelesync|\btelecine|hd-?cam|cam-?rip|hd-?ts\b|hd-?tc\b/i],
-  ['bluray', /blu-?ray|\bb[dr]-?rip|bd-?remux|\bremux\b|\bbdmv\b/i],
+  ['bluray', /blu[-. ]?ray|\bb[dr]-?rip|bd-?remux|\bremux\b|\bbdmv\b/i],
   ['web', /web[-. ]?(dl|rip)|\bweb[. ]+[xh]\.?26|\bhd-?rip\b|\bppv-?rip\b/i],
   ['hdtv', /\b(hd|pd|sd)tv(rip)?\b|\b(tv|sat|dsr)-?rip\b/i],
   ['dvd', /\bdvd|\bdvd-?(scr|rip)/i],
@@ -94,7 +94,7 @@ function editionOf(s) {
 
 // { season, from, to } de "S01E02", "S01E01-E02", "1x02", "T35E5"; null sem episódio no nome.
 export function episodeOf(s) {
-  let m = s.match(/\b[ST](\d{1,2})[. _-]*EP?[. _]?(\d{1,3})(?:[-_ ]?E?P?(\d{1,3})\b(?!p))?/i);
+  let m = s.match(/\b[ST](\d{1,2})[. _-]*EP?[. _]?(\d{1,4})(?!\d|pt\d)(?:[-_ ]?E?P?(\d{1,4})\b(?!p))?/i);
   if (!m) m = s.match(/(?:^|[^\d])(\d{1,2})x(\d{2,3})(?!\d)()/i);
   if (!m) return null;
   const from = +m[2];
@@ -102,10 +102,17 @@ export function episodeOf(s) {
   return { season: +m[1], from: from, to: to };
 }
 
+// Anos do filme citados no nome. Número logo no começo é o título ("2012", "1917"); numa série, só vale antes do SxxEyy.
+function yearsOf(s) {
+  const ep = s.search(/\b[ST]\d{1,2}[. _-]*E|\b\d{1,2}x\d{2}\b/i);
+  const at = (ep > 0 ? s.slice(0, ep) : s).replace(/^[^a-z0-9]*(19|20)\d\d(?!\d)/i, '');
+  return (at.match(/(^|[^\da-z])(19\d\d|20[0-3]\d)(?![\dpix])/gi) || []).map((x) => +x.slice(-4));
+}
+
 const NOISE = /^(srt|ass|mkv|mp4|avi|the|and|of|a|o|e|en|eng|por|pt|br|ptbr|pob|sub|subs|legendado)$/;
 function wordsOf(s) {
   const seen = {};
-  (s.toLowerCase().replace(/web[-. ]dl/g, 'webdl').replace(/blu-ray/g, 'bluray').match(/[a-z0-9à-ÿ]+/g) || []).forEach((w) => {
+  (s.toLowerCase().replace(/web[-. ]dl/g, 'webdl').replace(/blu[-. ]ray/g, 'bluray').match(/[a-z0-9à-ÿ]+/g) || []).forEach((w) => {
     if (!NOISE.test(w)) seen[w] = true;
   });
   return seen;
@@ -123,6 +130,7 @@ export function parseRelease(name) {
     res: res ? +res[1] : /\b(4k|uhd)\b/i.test(s) ? 2160 : 0,
     fps: fps ? parseFloat(fps[1].replace(',', '.')) : 0,
     episode: episodeOf(s),
+    years: yearsOf(s),
     forced: /\bforced\b|\bfor[cç]ad[ao]s?\b|foreign[. ]parts/i.test(s),
     hi: /\bSDH\b|hearing[. -]?impaired|closed[. -]?caption|\bsurdos\b/i.test(s) || /\b(HI|CC)\b/.test(s) || /[. ]hi$/.test(s.replace(EXT, '')),
     machine: /google[. ]?trad|google[. ]?trans|machine[. -]?trans|auto[. -]?trans|tradu[cç][aã]o[. ]autom|traduzid[oa][. ](por|com)[. ](ia|google|chatgpt)/i.test(s),
@@ -132,10 +140,11 @@ export function parseRelease(name) {
 
 // Junta o que cada nome diz: o primeiro que souber de cada coisa vale.
 function mergeInfo(names) {
-  const out = { sources: [], group: '', service: '', edition: '', res: 0, fps: 0, episode: null, forced: false, hi: false, machine: false, words: [], names: names };
+  const out = { sources: [], group: '', service: '', edition: '', res: 0, fps: 0, episode: null, years: [], forced: false, hi: false, machine: false, words: [], names: names };
   names.forEach((n) => {
     const p = parseRelease(n);
     out.words.push(p.words);
+    out.years = out.years.concat(p.years);
     if (!out.sources.length) out.sources = p.sources;
     ['group', 'service', 'edition', 'res', 'fps', 'episode', 'forced', 'hi', 'machine'].forEach((k) => {
       if (!out[k]) out[k] = p[k];
@@ -153,7 +162,7 @@ function lines(s) {
 
 // O arquivo que está tocando, pelo que a fonte informa. O nome do arquivo vale mais que o título, e o título
 // (que pode ser o nome do pacote da temporada) mais que o nome curto do addon.
-// info: { season, episode, fps } quando se sabe.
+// info, quando se sabe: { season, episode, fps, year e title (do filme), source (nome da fonte de um arquivo já baixado) }.
 export function videoRelease(stream, info) {
   const st = stream || {};
   const file = (st.behaviorHints && st.behaviorHints.filename) || '';
@@ -167,12 +176,16 @@ export function videoRelease(stream, info) {
       url = tail[1];
     }
   }
-  const names = [file, url].concat(text, lines(st.name)).filter((x, i, all) => x && all.indexOf(x) === i);
+  const names = [file, url].concat(lines(info && info.source), text, lines(st.name)).filter((x, i, all) => x && all.indexOf(x) === i);
   const v = mergeInfo(names);
   if (info && info.fps) v.fps = info.fps;
+  if (info && info.year > 0) v.years.push(+info.year);
+  // Número que faz parte do título ("Mulher-Maravilha 1984") não é o ano de outro filme.
+  if (info && info.title) v.years = v.years.concat(yearsOf('- ' + info.title));
   // Episódio pedido e o do nome do arquivo (animes às vezes numeram diferente): os dois servem.
   v.episodes = [v.episode];
-  if (info && isFinite(info.season) && isFinite(info.episode)) v.episodes.push({ season: +info.season, from: +info.episode, to: +info.episode });
+  v.asked = info && info.season !== undefined && isFinite(info.season) && isFinite(info.episode) ? { season: +info.season, from: +info.episode, to: +info.episode } : null;
+  v.episodes.push(v.asked);
   v.episodes = v.episodes.filter(Boolean);
   return v;
 }
@@ -184,6 +197,7 @@ export function subRelease(s) {
   );
   const r = mergeInfo(names);
   if (!r.sources.length && s.releaseFormat) r.sources = sourcesOf(String(s.releaseFormat).toUpperCase());
+  if (s.episode > 0 && s.season >= 0) r.field = { season: +s.season, episode: +s.episode };
   if (s.releaseGroup) r.group = String(s.releaseGroup);
   if (s.releaseOther && !r.service) r.service = parseRelease(String(s.releaseOther)).service;
   if (s.fpsMilli > 0) r.fps = s.fpsMilli / 1000;
@@ -199,10 +213,30 @@ function overlap(a, b) {
   return all ? both / all : 0;
 }
 
+// O episódio do nome da legenda é o do vídeo? 'same' | 'maybe' | 'other'; '' sem episódio.
+function episodeFit(sub, video) {
+  const e = sub.episode;
+  if (!e || !video.episodes.length) return '';
+  // De 100 em diante é a contagem corrida de anime: a temporada do nome não importa.
+  if (video.episodes.some((v) => (v.season === e.season || e.from >= 100) && v.from <= e.to && v.to >= e.from)) return 'same';
+  // O addon diz que é este episódio, e o nome conta as temporadas de outro jeito (S01E10 = S02E01): temporada menor
+  // com número maior, ou o contrário. Fora disso é engano de quem enviou (S03E03 no lugar do S01E01).
+  const f = sub.field;
+  const a = video.asked;
+  if (f && a && f.season === a.season && f.episode === a.from && (e.season - a.season) * (e.from - a.from) < 0) return 'maybe';
+  return 'other';
+}
+
+// Os dois nomes dizem o ano e não batem: outro filme de mesmo nome. Até 2 anos é normal
+// (estreia em outro país, engano de quem enviou: há legenda certa de um filme de 2012 com "2014" no nome).
+function otherYear(sub, video) {
+  return !!(sub.years.length && video.years.length) && !sub.years.some((a) => video.years.some((b) => Math.abs(a - b) <= 2));
+}
+
 /**
  * Compara a legenda com o vídeo.
  * fit: 'good' (mesma versão) | 'unknown' (falta informação) | 'weak' (outra versão) | 'no' (nunca sozinha)
- * why: motivo do 'no': 'episode' | 'forced' | 'cam' | 'file' (o texto baixado tem problema)
+ * why: motivo do 'no': 'episode' | 'year' | 'forced' | 'cam' | 'file' (o texto baixado tem problema)
  * facts (opcional, depois de baixar): { problem, hi, timing } de checkFile() e da conferência de tempo.
  */
 export function score(sub, video, facts) {
@@ -245,14 +279,16 @@ export function score(sub, video, facts) {
   if (sub.machine) n -= W.machine;
 
   let why = '';
-  if (sub.episode && video.episodes.length && !video.episodes.some((e) => e.season === sub.episode.season && e.from <= sub.episode.to && e.to >= sub.episode.from)) why = 'episode';
+  const ep = episodeFit(sub, video);
+  if (ep === 'other') why = 'episode';
+  else if (otherYear(sub, video)) why = 'year';
   else if (sub.forced && !video.forced) why = 'forced';
   else if (sub.sources[0] === 'cam' && video.sources[0] !== 'cam') why = 'cam';
   else if (f.problem) why = f.problem === 'forced' ? 'forced' : 'file';
 
   let fit = 'unknown';
   if (why) fit = 'no';
-  else if (source < 0 || sub.machine || pal || (conflict && !common.length)) fit = 'weak';
+  else if (source < 0 || sub.machine || pal || ep === 'maybe' || (conflict && !common.length)) fit = 'weak';
   else if ((source > 0 || group) && !conflict) fit = 'good';
   // A conferência de tempo com a legenda de dentro do arquivo vale mais que os nomes.
   if (!why && f.timing) fit = f.timing === 'bad' ? 'weak' : 'good';
@@ -265,8 +301,9 @@ function lang(x) {
   return String(x || '').toLowerCase();
 }
 
+// Com o addon: dois addons podem usar o mesmo número para arquivos diferentes.
 export function subKey(s) {
-  return String(s.id || s.url);
+  return (s.addon || '') + '|' + (s.id || s.url);
 }
 
 /**
@@ -296,42 +333,81 @@ export function rank(list, video, o) {
  * Escolha automática. ranked: saída de rank(); prefs: idiomas em ordem.
  * o.done: todos os addons responderam; o.waited: já se esperou o bastante pelos lentos.
  * Ordem: 1º idioma feito por pessoas (que combine ou não se saiba) > IA > pessoas, de outra versão > próximo idioma.
- * Devolve o item escolhido ou null (esperar mais, ou nada serve).
+ * Devolve o item escolhido ou null (esperar mais, ou nada serve). O que chegar depois passa por upgrade().
  */
 export function pick(ranked, prefs, o) {
   for (let p = 0; p < prefs.length; p++) {
     const same = ranked.filter((r) => lang(r.sub.lang) === lang(prefs[p]) && r.fit !== 'no');
     const human = same.filter((r) => !r.ai)[0];
     if (human && human.fit === 'good') return human;
-    if (!o.done && !o.waited) return null;
+    if (!o.done && !o.waited) return null; // um addon lento ainda pode trazer algo melhor
     if (human && human.fit === 'unknown') return human;
-    // Um addon lento ainda pode trazer algo melhor que a IA, uma versão errada ou outro idioma.
-    if (!o.done) return null;
     const ai = same.filter((r) => r.ai)[0];
     if (ai || human) return ai || human;
   }
   return null;
 }
 
+// Degrau de pick() em que a legenda está: menor é melhor.
+function tier(r, prefs) {
+  if (r.fit === 'no') return Infinity;
+  const p = prefs.map(lang).indexOf(lang(r.sub.lang));
+  const kind = r.ai ? 2 : r.fit === 'good' ? 0 : r.fit === 'unknown' ? 1 : 3;
+  return (p < 0 ? prefs.length : p) * 10 + kind;
+}
+
+// x é melhor que y? Mesmo idioma e tipo: a ordem de rank(); senão, o degrau de pick(). Sem y, sim.
+export function beats(ranked, prefs, x, y) {
+  if (!y) return true;
+  if (x.ai === y.ai && lang(x.sub.lang) === lang(y.sub.lang)) return ranked.indexOf(x) < ranked.indexOf(y);
+  return tier(x, prefs) < tier(y, prefs);
+}
+
+/**
+ * Há algo melhor que a que está na tela (key)? Só conta degrau: entre duas do mesmo degrau, não troca.
+ * o: como em pick(), mais kept: a escolha veio da lembrança do usuário, então mantém o idioma e o tipo dela
+ * (a não ser que o arquivo tenha problema).
+ */
+export function upgrade(ranked, prefs, key, o) {
+  const mine = ranked.filter((r) => subKey(r.sub) === key)[0];
+  const stay = o.kept && mine && mine.fit !== 'no';
+  const best = pick(stay ? ranked.filter((r) => r.ai === mine.ai && lang(r.sub.lang) === lang(mine.sub.lang)) : ranked, stay ? [mine.sub.lang] : prefs, o);
+  if (!best || (mine && tier(best, prefs) >= tier(mine, prefs))) return null;
+  return best;
+}
+
 /**
  * Legenda lembrada deste título. saved: o que memory() guardou (os antigos só têm lang/ia/addon).
- * Devolve { item, exact } ou null. exact: a mesma legenda que o usuário escolheu, não se mexe nela.
+ * Devolve { item, exact, fix } ou null. exact: a mesma legenda que o usuário escolheu, não se mexe nela; fix: a
+ * correção de tempo que ela tinha. Em outra fonte do mesmo filme, só é "exact" se não for de outra versão.
+ * o: { done, video: videoRelease(), file: identidade do arquivo que toca (a correção só vale para ele) }
  */
 export function recall(ranked, saved, videoId, o) {
   const same = ranked.filter((r) => lang(r.sub.lang) === lang(saved.lang));
   if (saved.id && saved.video === videoId) {
     const it = same.filter((r) => subKey(r.sub) === saved.id && (!saved.addon || r.sub.addon === saved.addon))[0];
-    if (it) return { item: it, exact: true };
-    if (!o.done) return null; // o addon dela pode ainda não ter respondido
+    const sameSource = !!saved.release && saved.release === releaseName(o.video);
+    const fix = saved.fix && saved.fix.file === o.file ? saved.fix : null;
+    // Corrigida para outro arquivo: aqui o tempo tem de ser conferido de novo.
+    if (it && (sameSource || it.fit === 'good' || it.fit === 'unknown') && (fix || !saved.fix)) return { item: it, exact: true, fix: fix };
+    if (!it && !o.done) return null; // o addon dela pode ainda não ter respondido
   }
   const kind = same.filter((r) => (saved.ia === undefined || r.ai === !!saved.ia) && r.fit !== 'no');
-  const it = kind.filter((r) => (!saved.addon || r.sub.addon === saved.addon) && (o.done || r.fit !== 'weak'))[0] || (o.done ? kind[0] || same[0] : null);
+  const it = kind.filter((r) => (!saved.addon || r.sub.addon === saved.addon) && (o.done || r.fit !== 'weak'))[0] || (o.done ? kind[0] || same.filter((r) => r.fit !== 'no')[0] : null);
   return it ? { item: it, exact: false } : null;
 }
 
-export function memory(item, videoId) {
+function releaseName(video) {
+  return (video && video.names[0]) || '';
+}
+
+// o: { video, file, facts (o que se sabe desta legenda) }
+export function memory(item, videoId, o) {
   const s = item.sub;
-  return { kind: 'addon', lang: s.lang || '', ia: item.ai, addon: s.addon || '', id: subKey(s), video: videoId, group: item.rel.group };
+  const f = (o && o.facts) || {};
+  const out = { kind: 'addon', lang: s.lang || '', ia: item.ai, addon: s.addon || '', id: subKey(s), video: videoId, group: item.rel.group, release: releaseName(o && o.video) };
+  if (f.timing === 'fix' && o.file) out.fix = { file: o.file, ratio: f.ratio, offset: f.offset };
+  return out;
 }
 
 // ---------- Menu ----------
@@ -398,6 +474,21 @@ export function describe(item, video) {
   // Só "BluRay" não diferencia uma da outra: aí vai o nome.
   if (group || (src && r.service)) return [src ? SOURCE_NAMES[src] : '', group, r.service].filter(Boolean).join(' · ');
   return bare(r.names[0] || '').replace(/[._]+/g, ' ') || (src ? SOURCE_NAMES[src] : '');
+}
+
+/**
+ * Lista completa do menu: idiomas preferidos primeiro, no máximo "max". A ligada (keep) nunca fica de fora.
+ */
+export function fullList(ranked, prefs, max, keep) {
+  const place = (r) => {
+    const i = prefs.indexOf(lang(r.sub.lang));
+    return i < 0 ? prefs.length : i;
+  };
+  const all = ranked.map((r, i) => ({ r: r, i: i, p: place(r) })).sort((a, b) => a.p - b.p || a.i - b.i).map((x) => x.r);
+  const out = all.slice(0, max);
+  const on = keep && all.slice(max).filter(keep)[0];
+  if (on) out[max - 1] = on;
+  return out;
 }
 
 // ---------- Depois de baixar ----------

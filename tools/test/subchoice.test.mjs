@@ -100,7 +100,6 @@ test('escolha: pessoas antes da IA só se não for de outra versão', () => {
   const done = { done: true };
   assert.equal(C.pick(C.rank([ia(), sub('Some Movie')], VIDEO, o), ['pob'], done).ai, false);
   assert.equal(C.pick(C.rank([ia(), sub('Some.Movie.2010.WEB-DL')], VIDEO, o), ['pob'], done).ai, true);
-  assert.equal(C.pick(C.rank([ia(), sub('Some.Movie.2010.WEB-DL')], VIDEO, o), ['pob'], { waited: true }), null);
   assert.equal(C.pick(C.rank([sub('Some.Movie.2010.WEB-DL')], VIDEO, o), ['pob'], done).fit, 'weak');
 });
 
@@ -112,8 +111,8 @@ test('escolha: o idioma preferido continua na frente', () => {
 
 test('lembrada: a mesma; no outro episódio, o mesmo grupo', () => {
   const list = [sub('Some.Movie.2010.1080p.BluRay.x264-SPARKS'), sub('Some.Movie.2010.WEB-DL-FGT')];
-  const saved = C.memory(C.rank(list, VIDEO)[1], 'tt1');
-  const r = C.recall(C.rank(list, VIDEO), saved, 'tt1', {});
+  const saved = C.memory(C.rank(list, VIDEO)[1], 'tt1', { video: VIDEO });
+  const r = C.recall(C.rank(list, VIDEO), saved, 'tt1', { video: VIDEO });
   assert.equal(r.exact, true);
   assert.equal(r.item.sub, list[1]);
   assert.equal(C.recall(C.rank([list[0]], VIDEO), saved, 'tt1', {}), null); // ainda pode chegar
@@ -163,8 +162,8 @@ test('arquivo baixado: poucas falas, passa do fim, acaba cedo, letras trocadas, 
 test('o que se descobriu do arquivo muda a ordem', () => {
   const list = [sub('Some.Movie.2010.1080p.BluRay.x264-SPARKS'), sub('Some Movie')];
   const facts = {};
-  facts[list[0].id] = { timing: 'bad' };
-  facts[list[1].id] = { timing: 'ok' };
+  facts[C.subKey(list[0])] = { timing: 'bad' };
+  facts[C.subKey(list[1])] = { timing: 'ok' };
   assert.deepEqual(C.rank(list, VIDEO, { facts }).map((r) => [r.sub, r.fit]), [[list[1], 'good'], [list[0], 'weak']]);
 });
 
@@ -172,4 +171,140 @@ test('addon que não informa nada não quebra', () => {
   const r = C.rank([{ id: 'x', lang: 'pob', url: 'http://a/x.srt' }], C.videoRelease(null))[0];
   assert.equal(r.fit, 'unknown');
   assert.equal(C.describe(r, C.videoRelease(null)), '');
+});
+
+// ---------- Casos achados na revisão ----------
+
+const WEB = file('Some.Movie.2010.1080p.WEB-DL.H264-NTb.mkv');
+
+test('lembrada: outro episódio nunca entra sozinha, e a escolha segue para o próximo idioma', () => {
+  const v = file('Show.S01E02.1080p.WEB-DL.H264-NTb.mkv', { season: 1, episode: 2 });
+  const list = [sub('Show.S01E05.1080p.WEB-DL.H264-NTb'), sub('Show.S01E02.1080p.WEB-DL.H264-NTb', { lang: 'por' })];
+  const mem = { kind: 'addon', lang: 'pob', ia: false, addon: 'OpenSubtitles v3', id: 'x', video: 'tt1:1:1', group: 'NTb' };
+  const r = C.rank(list, v);
+  assert.equal(C.recall(r, mem, 'tt1:1:2', { done: true, video: v }), null);
+  assert.equal(C.pick(r, ['pob', 'por'], { done: true }).sub, list[1]);
+});
+
+test('episódio de 4 algarismos e contagem corrida de anime', () => {
+  assert.deepEqual(C.episodeOf('One.Piece.S01E1100.WEBRip'), { season: 1, from: 1100, to: 1100 });
+  assert.deepEqual(C.episodeOf('Show.S01E05 1080p'), { season: 1, from: 5, to: 5 });
+  assert.deepEqual(C.episodeOf('Show S01E05 2010 720p'), { season: 1, from: 5, to: 5 });
+  assert.equal(C.episodeOf('SPY-x-FAMILY-S01E0pt5.srt'), null);
+  const v = file('One.Piece.S01E1100.1080p.WEB-DL.mkv', { season: 1, episode: 1100 });
+  const why = (n) => C.rank([sub(n)], v)[0].why;
+  assert.equal(why('ONE.PIECE.S38E1100.WEBRip.Netflix'), '');
+  assert.equal(why('One.Piece.S01E1101.WEBRip'), 'episode');
+});
+
+test('nome com outra contagem de temporadas: o campo do addon evita o veto, mas não vira "combina"', () => {
+  const v = file('Show.S02E01.1080p.NF.WEB-DL-NTb.mkv', { season: 2, episode: 1 });
+  const field = { season: 2, episode: 1 };
+  const one = (n, more) => C.rank([sub(n, more)], v)[0];
+  assert.deepEqual([one('Show.S01E10.NF.WEB-DL-NTb', field).fit, one('Show.S01E10.NF.WEB-DL-NTb').why], ['weak', 'episode']);
+  // Engano de quem enviou: mesma temporada, ou número que nenhuma contagem explica.
+  assert.equal(one('Show.S02E04.WEB-DL', field).why, 'episode');
+  assert.equal(one('Show.S01E01.WEB-DL', field).why, 'episode');
+  assert.equal(one('Show.S03E03.WEB-DL', field).why, 'episode');
+});
+
+test('a correção de tempo volta com a legenda escolhida, só no mesmo arquivo', () => {
+  const list = [sub('Some.Movie.2010.1080p.BluRay.x264-SPARKS')];
+  const facts = { [C.subKey(list[0])]: { timing: 'fix', ratio: 1, offset: 3 } };
+  const saved = JSON.parse(JSON.stringify(C.memory(C.rank(list, VIDEO, { facts })[0], 'tt1', { video: VIDEO, file: 'k1', facts: facts[C.subKey(list[0])] })));
+  const again = (f) => C.recall(C.rank(list, VIDEO), saved, 'tt1', { video: VIDEO, file: f });
+  assert.equal(again('k1').exact, true);
+  assert.deepEqual(again('k1').fix, { file: 'k1', ratio: 1, offset: 3 });
+  assert.equal(again('k2').exact, false); // outro arquivo: conferir de novo
+});
+
+test('escolhida para uma fonte não é imposta em outra versão', () => {
+  const list = [sub('Some.Movie.2010.1080p.BluRay.x264-SPARKS'), sub('Some.Movie.2010.1080p.WEB-DL.H264-NTb')];
+  const saved = C.memory(C.rank(list, VIDEO)[0], 'tt1', { video: VIDEO });
+  assert.equal(saved.id, C.subKey(list[0]));
+  const r = C.recall(C.rank(list, WEB), saved, 'tt1', { done: true, video: WEB });
+  assert.deepEqual([r.exact, r.item.sub], [false, list[1]]);
+  // De outra versão, mas escolhida com esta mesma fonte: respeita.
+  const mine = C.memory(C.rank(list, WEB)[1], 'tt1', { video: WEB });
+  assert.deepEqual([C.recall(C.rank(list, WEB), mine, 'tt1', { video: WEB }).exact, C.recall(C.rank(list, WEB), mine, 'tt1', { video: WEB }).item.sub], [true, list[0]]);
+});
+
+test('mesmo número em dois addons são arquivos diferentes', () => {
+  const list = [sub('Some.Movie.2010.1080p.BluRay.x264-SPARKS', { id: '1', addon: 'A' }), sub('Some.Movie.2010.720p.BluRay.x264-AMIABLE', { id: '1', addon: 'B' })];
+  const facts = { [C.subKey(list[0])]: { problem: 'forced' } };
+  assert.deepEqual(C.rank(list, VIDEO, { facts }).map((r) => [r.sub.addon, r.fit]), [['B', 'good'], ['A', 'no']]);
+});
+
+test('lista completa: o limite não esconde a ligada', () => {
+  const list = [];
+  for (let i = 0; i < 30; i++) list.push(sub('Some.Movie.' + i + 'a', { lang: i < 20 ? 'eng' : 'pob' }));
+  const r = C.rank(list, VIDEO);
+  assert.equal(C.fullList(r, ['pob'], 200).length, 30);
+  assert.equal(C.fullList(r, ['pob'], 12)[0].sub.lang, 'pob');
+  const cut = C.fullList(r, ['pob'], 12, (x) => x.sub === list[19]);
+  assert.deepEqual([cut.length, cut[11].sub], [12, list[19]]);
+});
+
+test('outro ano é outro filme; número do título não conta', () => {
+  const why = (video, name, info) => C.rank([sub(name)], file(video, info))[0].why;
+  assert.equal(why('By.the.Sea.1915.1080p.BluRay.x265.mkv', 'By.the.Sea.2015.LiMiTED.1080p.BluRay.x264-VETO'), 'year');
+  assert.equal(why('Dune.1984.1080p.BluRay.mkv', 'Dune.2021.1080p.BluRay.x264'), 'year');
+  assert.equal(why('Dune.1080p.BluRay.mkv', 'Dune.2021.1080p.BluRay.x264', { year: 1984 }), 'year');
+  assert.equal(why('Some.Movie.2010.1080p.BluRay.mkv', 'Some.Movie.2012.BluRay'), '');
+  assert.equal(why('Some.Movie.2010.1080p.BluRay.mkv', 'Some.Movie.2013.BluRay'), 'year');
+  assert.equal(why('Some.Movie.2010.1920x1080.BluRay.mkv', 'Some.Movie.BluRay'), '');
+  assert.equal(why('2012.2009.1080p.BluRay.mkv', '2012.BluRay.x264'), '');
+  assert.equal(why('2001.A.Space.Odyssey.1968.BluRay.mkv', '2001 A Space Odyssey BluRay'), '');
+  assert.equal(why('Wonder.Woman.1984.2020.BluRay.mkv', 'Wonder.Woman.1984.BluRay'), '');
+  assert.equal(why('WW84.2020.BluRay.mkv', 'Wonder.Woman.1984.BluRay', { year: 2020, title: 'Wonder Woman 1984' }), '');
+  assert.equal(why('Blade.Runner.2049.2017.BluRay.mkv', 'Blade.Runner.2049.BluRay'), '');
+  assert.equal(why('Show.2005.S10E01.1080p.WEB-DL.mkv', 'Show.S10E01.2017.WEB-DL'), '');
+});
+
+test('depois da espera mostra o que há, e troca quando chega algo de um degrau melhor', () => {
+  const o = { isAi };
+  const up = (list, now, prefs, more) => {
+    const b = C.upgrade(C.rank(list, VIDEO, o), prefs, C.subKey(now), Object.assign({ waited: true }, more));
+    return b && b.sub;
+  };
+  const weak = sub('Some.Movie.2010.WEB-DL');
+  const good = sub('Some.Movie.2010.1080p.BluRay.x264-SPARKS');
+  const good2 = sub('Some.Movie.2010.1080p.BluRay.x264-OTHER');
+  const por = sub('Some.Movie.2010.1080p.BluRay.x264-SPARKS', { lang: 'por' });
+  const ai = ia();
+  assert.equal(C.pick(C.rank([weak], VIDEO), ['pob'], {}), null);
+  assert.equal(C.pick(C.rank([weak], VIDEO), ['pob'], { waited: true }).sub, weak);
+  assert.equal(up([weak, good], weak, ['pob']), good);
+  assert.equal(up([weak, ai], weak, ['pob']), ai);
+  assert.equal(up([ai, good], ai, ['pob']), good);
+  assert.equal(up([por, good], por, ['pob', 'por']), good);
+  assert.equal(up([good2, good], good2, ['pob']), null); // mesmo degrau
+  // O usuário tinha escolhido a da IA: uma de pessoas não toma o lugar.
+  assert.equal(up([ai, good], ai, ['pob'], { kept: true }), null);
+});
+
+test('arquivo com problema dá lugar à IA ou ao próximo idioma', () => {
+  const bad = sub('Some.Movie.2010.1080p.BluRay.x264-SPARKS');
+  const por = sub('Some Movie', { lang: 'por' });
+  const facts = { [C.subKey(bad)]: { problem: 'forced' } };
+  const up = (list, kept) => C.upgrade(C.rank(list, VIDEO, { isAi, facts }), ['pob', 'por'], C.subKey(bad), { done: true, kept });
+  assert.equal(up([bad, ia()]).ai, true);
+  assert.equal(up([bad, por]).sub, por);
+  assert.equal(up([bad, por], true).sub, por);
+  assert.equal(up([bad]), null);
+});
+
+test('arquivo do Kai Downloads: o nome vem do serviço', () => {
+  const st = { name: '💾 Baixado\nno PC', description: '1080p · Áudio ENG · 8.0 GB', url: 'http://pc:11481/files/0123456789abcdef' };
+  const list = [sub('Some.Movie.2010.WEB-DL-FGT'), sub('Some.Movie.2010.1080p.BluRay.x264-SPARKS')];
+  const v = C.videoRelease(st, { source: 'Some.Movie.2010.1080p.BluRay.x264-SPARKS\n8 GB' });
+  assert.deepEqual([v.sources, v.group, v.res], [['bluray'], 'SPARKS', 1080]);
+  assert.equal(C.pick(C.rank(list, v), ['pob'], {}).sub, list[1]);
+});
+
+test('"Blu.Ray" e "Blu Ray" são BluRay', () => {
+  const v = file('3096.Days.2013.Blu.Ray.1080p.CINEMANIA.mkv');
+  assert.deepEqual(v.sources, ['bluray']);
+  assert.deepEqual(C.rank([sub('3096.Days.2013.WEB-DL'), sub('3096.Days.2013.1080p.BluRay.x264-CONTRiBUTiON')], v).map((r) => r.fit), ['good', 'weak']);
+  assert.deepEqual(C.parseRelease('Movie 2010 Blu Ray 720p').sources, ['bluray']);
 });

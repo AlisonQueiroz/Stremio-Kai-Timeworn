@@ -283,6 +283,8 @@ export const EN = {
   'De outra versão do vídeo': 'For another version of the video',
   'De outro episódio': 'From another episode',
   'Só falas estrangeiras': 'Foreign parts only',
+  'De outro filme (ano diferente)': 'For another film (different year)',
+  'Mostrar mais ({n})': 'Show more ({n})',
   'De gravação no cinema': 'For a cinema recording',
   'Arquivo com problema': 'Faulty file',
   'Tempo conferido': 'Timing checked',
