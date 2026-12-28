@@ -23,6 +23,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -73,7 +74,7 @@ CONFIG = {
     "test_seconds": 25,     # tempo de teste por fonte
     "stall_seconds": 900,   # sem nenhum byte por esse tempo: troca de fonte
 }
-VERSION = "1.23.0"
+VERSION = "1.24.0"
 UA = "Mozilla/5.0 (kai-downloads)"
 DEFAULT_TRACKERS = [
     "tracker:udp://tracker.opentrackr.org:1337/announce",
@@ -1163,6 +1164,92 @@ def ia_srt(it):
     return urllib.request.urlopen(req, timeout=60).read().decode("utf-8", "replace")
 
 
+# ---------- Legenda em português que já vem no arquivo ----------
+# Feita para aquele vídeo (tempo certo) e por pessoas: vem antes da tradução por IA.
+_file_subs = {}  # (arquivo, tamanho) -> trava e falas [(início, fim, texto, no topo)] ou None
+_PT_TITLE = re.compile(r"portugu|brasil|brazil|\bpt[-_ ]?br\b|\bptbr\b", re.I)
+_NOT_FULL = re.compile(r"forced|for[çc]ad|signs?\b|songs?\b|letreiro|karaok|comment|coment", re.I)
+_PORTUGAL = re.compile(r"\bpt[-_ ]?pt\b|portugal|european|europeu", re.I)
+
+
+def pt_tracks(p):
+    """Legendas de texto em português no arquivo: [(ordem entre as legendas, é de Portugal)]. Lê só o cabeçalho."""
+    pr = json.loads(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "s", "-show_entries",
+                                    "stream=index,codec_name:stream_tags=language,title:stream_disposition=forced",
+                                    "-of", "json", p], capture_output=True, text=True, timeout=30).stdout or "{}")
+    out = []
+    for n, t in enumerate(pr.get("streams") or []):
+        tags = t.get("tags") or {}
+        lang, title = (tags.get("language") or "und").lower(), tags.get("title") or ""
+        pt = lang in ("por", "pob", "pt", "pt-br", "pt-pt") or (lang == "und" and _PT_TITLE.search(title))
+        if (pt and t.get("codec_name") in ("ass", "ssa", "subrip", "mov_text", "webvtt", "text")
+                and not (t.get("disposition") or {}).get("forced") and not _NOT_FULL.search(title)):
+            out.append((n, lang == "pt-pt" or bool(_PORTUGAL.search(title))))
+    return out
+
+
+def ass_cues(data):
+    """Falas de um ASS já enxuto: (início, fim, texto, no topo), em ordem."""
+    fmt, out = None, []
+
+    def sec(t):
+        h, m, x = t.split(":")
+        return int(h) * 3600 + int(m) * 60 + float(x)
+
+    for line in data.decode("utf-8", "replace").splitlines():
+        if line.startswith("Format:") and "Text" in line and "Start" in line:
+            fmt = [x.strip().lower() for x in line[7:].split(",")]
+        elif line.startswith("Dialogue:") and fmt:
+            f = dict(zip(fmt, line[9:].split(",", len(fmt) - 1)))
+            text = f.get("text", "")
+            body = re.sub(r"\s*\\[Nn]\s*", "\n", _SLIM_TAG.sub("", text)).replace("\\h", " ").strip()
+            body = body.replace("&", "&amp;").replace("<", "&lt;")
+            try:
+                a, b = sec(f["start"]), sec(f["end"])
+            except (KeyError, ValueError):
+                continue
+            if body and b > a:
+                out.append((a, b, f"<i>{body}</i>" if "{\\i1}" in text else body, bool(re.search(r"\\an[789]", text))))
+    return sorted(set(out))
+
+
+def file_sub(it):
+    """Falas da melhor legenda completa em português do arquivo, ou None. A primeira vez lê o arquivo todo (~1 s)."""
+    p = it.get("file")
+    if not p or not os.path.exists(p):
+        return None
+    with lock:
+        if len(_file_subs) > 40:
+            _file_subs.clear()
+        e = _file_subs.setdefault((p, os.path.getsize(p)), {"lock": threading.Lock()})
+    with e["lock"]:
+        if "cues" not in e:
+            tracks, best = pt_tracks(p), None
+            if tracks:
+                tmp = tempfile.mkdtemp(prefix="kai-sub-")
+                try:
+                    args = [x for n, _ in tracks for x in ("-map", f"0:s:{n}", "-c:s", "ass", "-f", "ass", os.path.join(tmp, f"{n}.ass"))]
+                    subprocess.run(["ffmpeg", "-v", "error", "-i", p, *args], capture_output=True, timeout=300, check=True)
+                    full = []
+                    for n, portugal in tracks:
+                        with open(os.path.join(tmp, f"{n}.ass"), "rb") as fh:
+                            raw = fh.read()
+                        cues = ass_cues(slim_ass(raw))
+                        # Karaokê e letreiros animados multiplicam as linhas: sobram restos deles mesmo na versão enxuta.
+                        full.append((portugal, raw.count(b"\nDialogue:") > 3000, n, cues))
+                    most = max(len({c[2] for c in f[3]}) for f in full)
+                    # Só letreiros não serve: tem de ter falas até perto do fim e não muito menos que as outras.
+                    full = [f for f in full if len(f[3]) >= 40 and f[3][-1][1] - f[3][0][0] > 0.5 * ((it.get("media") or {}).get("duration") or 0)
+                            and (len(full) == 1 or len({c[2] for c in f[3]}) >= 0.3 * most)]
+                    if full:
+                        best = min(full, key=lambda f: (f[0], f[1], -len(f[3])))
+                        log("legenda do arquivo:", it.get("title"), it.get("subtitle") or "", f"faixa {best[2]}, {len(best[3])} falas")
+                finally:
+                    shutil.rmtree(tmp, ignore_errors=True)
+            e["cues"] = best and best[3]
+        return e["cues"]
+
+
 # ---------- Versão para o celular (download pela página) ----------
 # O arquivo original vai para a TV/PC. Para assistir offline no celular (VLC), o download pela página leva uma
 # cópia montada na hora (sem recodificar): mesmo vídeo e áudios, todas as legendas do arquivo (as de fansub com
@@ -1508,6 +1595,12 @@ class Handler(BaseHTTPRequestHandler):
             streams = []
             for it in its:
                 q = it.get("quality")
+                try:
+                    own = bool(pt_tracks(it["file"]))
+                except Exception:  # noqa: BLE001
+                    own = False
+                if own:  # já vai lendo a legenda, para ela estar pronta quando o vídeo abrir
+                    threading.Thread(target=self.warm_sub, args=(it,), daemon=True).start()
                 aud = ", ".join(a.upper() for a in it.get("audio") or [] if a != "und")
                 streams.append({
                     "name": "💾 Baixado\nno PC",
@@ -1515,7 +1608,7 @@ class Handler(BaseHTTPRequestHandler):
                     "description": "\n".join(y for y in [where, " · ".join(x for x in [("4K" if q == 2160 else f"{q}p") if q else "",
                                                      ("Áudio " + aud) if aud else "", f"{(it.get('total') or 0) / 1024 ** 3:.1f} GB"] if x)] if y),
                     "url": f"{base}/files/{it['key']}{sq(it['key'])}",
-                    "subtitles": [{"id": "kai-ptbr-" + it["key"], "url": f"{base}/subs/{it['key']}.vtt{sq(it['key'])}", "lang": "por"}],
+                    "subtitles": [{"id": "kai-ptbr-" + it["key"], "url": f"{base}/subs/{it['key']}.vtt{sq(it['key'])}", "lang": "pob" if own else "por"}],
                     # notWebReady: o Stremio Web converte pelo servidor (MKV/HEVC); o app do PC (mpv) toca direto.
                     "behaviorHints": {"bingeGroup": "kai-baixados", "notWebReady": True}})
             # Gerenciar o download (abre no navegador do aparelho): em casa, direto no PC; fora, pelo endereço público.
@@ -1694,14 +1787,25 @@ class Handler(BaseHTTPRequestHandler):
         """Pedido que veio pela internet (o nginx do Oracle marca X-Kai-Public: 1)."""
         return self.headers.get("X-Kai-Public") == "1"
 
+    def warm_sub(self, it):
+        try:
+            file_sub(it)
+        except Exception as e:  # noqa: BLE001
+            log("legenda do arquivo falhou:", e)
+
     def serve_vtt(self, key):
-        """Legenda pt-BR (serviço Legendas PT-BR IA) em WebVTT, para o player da página."""
+        """Legenda pt-BR em WebVTT, para o player da página e o Stremio: a do arquivo ou, sem ela, a da IA."""
         it = find(key)
         if not it:
             return self.send_json(404, {})
+        own = None
         try:
-            srt = ia_srt(it)
-            if srt is None:
+            own = file_sub(it)
+        except Exception as e:  # noqa: BLE001
+            log("legenda do arquivo falhou:", e)
+        try:
+            srt = None if own else ia_srt(it)
+            if not own and srt is None:
                 return self.send_json(404, {})
         except Exception as e:  # noqa: BLE001
             log("legenda vtt falhou:", e)
@@ -1717,8 +1821,9 @@ class Handler(BaseHTTPRequestHandler):
         def sec(h, m, s, ms):
             return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000
 
-        cues = []
-        for block in re.split(r"\n\s*\n", srt.replace("\r\n", "\n").lstrip("﻿").strip()):
+        cues = [f"{ts(max(0, a - off))} --> {ts(b - off)}{' line:5%' if top else ''}\n{text}"
+                for a, b, text, top in own or [] if b > off]
+        for block in [] if own else re.split(r"\n\s*\n", srt.replace("\r\n", "\n").lstrip("﻿").strip()):
             m = re.search(r"(\d+):(\d\d):(\d\d)[,.](\d\d\d)\s*-->\s*(\d+):(\d\d):(\d\d)[,.](\d\d\d)", block)
             if not m:
                 continue
