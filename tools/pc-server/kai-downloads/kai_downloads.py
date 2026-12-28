@@ -73,7 +73,7 @@ CONFIG = {
     "test_seconds": 25,     # tempo de teste por fonte
     "stall_seconds": 900,   # sem nenhum byte por esse tempo: troca de fonte
 }
-VERSION = "1.22.0"
+VERSION = "1.23.0"
 UA = "Mozilla/5.0 (kai-downloads)"
 DEFAULT_TRACKERS = [
     "tracker:udp://tracker.opentrackr.org:1337/announce",
@@ -1278,6 +1278,144 @@ def build_mobile(it):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ---------- o que o player da TV recebe de um MKV ----------
+# O player da LG processa todas as faixas de legenda, mesmo com a legenda desligada. Num anime com karaokê são mais
+# de 1000 falas por segundo na abertura, e o primeiro salto levava 3 a 5 s. O Kai pega as legendas por /track, então o
+# player recebe o mesmo arquivo com essas faixas marcadas como espaço vazio (Void) e com um índice só do vídeo.
+# Nada muda no disco nem no tamanho; os outros programas (Kai, ffmpeg, celular) recebem o arquivo original.
+_tv_patches = {}
+
+
+def _vint(b, i, keep=False):
+    n, m = 1, 0x80
+    while m and not b[i] & m:
+        m >>= 1
+        n += 1
+    if not m:
+        raise ValueError("número inválido")
+    v = b[i] if keep else b[i] & (m - 1)
+    for k in range(1, n):
+        v = v << 8 | b[i + k]
+    return v, i + n
+
+
+def _ebml(b, i, end):
+    """(id, início, início do conteúdo, fim) de cada elemento."""
+    while i < end:
+        a = i
+        d, i = _vint(b, i, True)
+        s, i = _vint(b, i)
+        if i + s > end:
+            raise ValueError("tamanho inválido")
+        yield d, a, i, i + s
+        i += s
+
+
+def _slim_cues(old, x, video):
+    """Índice (Cues) só com as entradas do vídeo; o resto do espaço vira Void. None se não compensa."""
+    out, total, kept = [], 0, 0
+    for d, _, a, b in _ebml(old, x, len(old)):
+        if d != 0xBB:
+            continue
+        when = keep = b""
+        for d2, a2, x2, y2 in _ebml(old, a, b):
+            if d2 == 0xB3:
+                when = old[a2:y2]
+            elif d2 == 0xB7:
+                total += 1
+                if any(e[0] == 0xF7 and int.from_bytes(old[e[2]:e[3]], "big") == video for e in _ebml(old, x2, y2)):
+                    keep += old[a2:y2]
+                    kept += 1
+        if keep:
+            body = when + keep
+            out.append(b"\xBB" + (1 << 28 | len(body)).to_bytes(4, "big") + body)
+    new = b"".join(out)
+    new = b"\x1C\x53\xBB\x6B" + (1 << 56 | len(new)).to_bytes(8, "big") + new
+    rest = len(old) - len(new) - 9
+    if not kept or total - kept < 2000 or rest < 0:
+        return None
+    return new + b"\xEC" + (1 << 56 | rest).to_bytes(8, "big")
+
+
+def tv_patches(path):
+    """[(posição, bytes)] a trocar no arquivo servido ao player da TV; vazio se não há o que trocar."""
+    st = os.stat(path)
+    ck = (path, st.st_size, st.st_mtime_ns)
+    if ck in _tv_patches:
+        return _tv_patches[ck]
+    res = []
+    try:
+        with open(path, "rb") as f:
+            b = f.read(1 << 20)
+            d, i = _vint(b, 0, True)
+            s, i = _vint(b, i)
+            if d != 0x1A45DFA3:
+                raise ValueError("não é MKV")
+            d, i = _vint(b, i + s, True)
+            s, base = _vint(b, i)
+            if d != 0x18538067:
+                raise ValueError("sem segmento")
+            num = lambda e: int.from_bytes(b[e[2]:e[3]], "big")  # noqa: E731
+            cues_at = video = None
+            tracks = False
+            p = base
+            while p < len(b) - 16 and not tracks:
+                d, x = _vint(b, p, True)
+                s, x = _vint(b, x)
+                if x + s > len(b):
+                    break
+                if d == 0x114D9B74:  # SeekHead: onde fica o índice
+                    for e in _ebml(b, x, x + s):
+                        if e[0] == 0x4DBB:
+                            q = {k[0]: num(k) for k in _ebml(b, e[2], e[3])}
+                            if q.get(0x53AB) == 0x1C53BB6B:
+                                cues_at = base + q[0x53AC]
+                elif d == 0x1654AE6B:  # Tracks
+                    tracks = True
+                    for e in _ebml(b, x, x + s):
+                        if e[0] == 0xBF:
+                            res.append((e[1], b"\xEC"))  # a soma de verificação não valeria mais
+                        elif e[0] == 0xAE:
+                            q = {k[0]: num(k) for k in _ebml(b, e[2], e[3]) if k[0] in (0xD7, 0x83)}
+                            if q.get(0x83) == 17:
+                                res.append((e[1], b"\xEC"))
+                            elif q.get(0x83) == 1 and video is None:
+                                video = q.get(0xD7)
+                p = x + s
+            if not any(b[a] == 0xAE for a, _ in res):
+                res = []  # sem faixas de legenda
+            elif cues_at and video is not None:
+                f.seek(cues_at)
+                h = f.read(16)
+                d, x = _vint(h, 0, True)
+                s, x = _vint(h, x)
+                if d == 0x1C53BB6B and x + s <= 64 << 20:
+                    f.seek(cues_at)
+                    old = f.read(x + s)
+                    new = _slim_cues(old, x, video) if len(old) == x + s else None
+                    if new:
+                        res.append((cues_at, new))
+    except Exception as e:  # noqa: BLE001
+        log("arquivo vai inteiro para a TV:", e)
+        res = []
+    if len(_tv_patches) > 50:
+        _tv_patches.clear()
+    _tv_patches[ck] = res
+    return res
+
+
+def patched(chunk, at, patches):
+    """O trecho do arquivo que começa em `at`, com as trocas que caem nele."""
+    out = None
+    for a, new in patches:
+        lo, hi = max(a, at), min(a + len(new), at + len(chunk))
+        if lo < hi:
+            if out is None:
+                out = bytearray(chunk)
+            out[lo - at:hi - at] = new[lo - a:hi - a]
+    return chunk if out is None else out
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -1701,6 +1839,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if head:
             return
+        # O player da LG se apresenta como "GStreamer ... LG NetCast.TV".
+        patches = tv_patches(p) if p.endswith(".mkv") and not dl and "LG NetCast" in (self.headers.get("User-Agent") or "") else []
         active_streams[0] += 1
         with open(p, "rb") as f:
             f.seek(start)
@@ -1710,7 +1850,7 @@ class Handler(BaseHTTPRequestHandler):
                     chunk = f.read(min(1024 * 1024, left))
                     if not chunk:
                         break
-                    self.wfile.write(chunk)
+                    self.wfile.write(patched(chunk, end + 1 - left, patches) if patches else chunk)
                     left -= len(chunk)
             except (BrokenPipeError, ConnectionResetError):
                 pass
