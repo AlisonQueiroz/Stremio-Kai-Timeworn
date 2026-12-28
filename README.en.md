@@ -87,7 +87,7 @@ What gets installed:
 
 System tweaks (with `sudo`; skip with `--sem-sudo`):
 
-- **Torrent connection limit.** With Stremio's default, a torrent tries thousands of short connections, which fill the connection (NAT) table of the router or ISP, and the whole home internet slows down. The installer limits each torrent to 8 connections and, with `nftables`, holds new connections back inside the PC.
+- **Home internet guard.** Torrents run with no connection limit, because films start much sooner that way. But many connections can fill the (NAT) table of the router or ISP and stall the whole home internet. So, with `nftables`, the `kai-net-guard` service watches the internet: if it fails for about 20 s while a torrent is open, it holds new connections until the internet is back and goes down one step (no limit → 55 → 24 → 24 with filter → 8 with filter). After 24 h without an outage it goes up one step. The log is in `~/.stremio-server/net-guard/guarda.log`. Without `sudo` or `nftables`, a fixed limit of 8 connections per torrent applies. To turn it off: `systemctl --user disable --now kai-net-guard` (goes back to 24 with filter).
 - **Automatic shutdown.** If the PC was turned on remotely for a download and then sat unused for 30 min, it shuts down. If you turned it on yourself, never.
 - **Firewall.** Opens the ports above for the TV if `firewalld` or `ufw` is active.
 
@@ -108,7 +108,7 @@ powershell -ExecutionPolicy Bypass -File tools\pc-server\windows\install-windows
 - If the PC goes to sleep, the TV loses the server. To never sleep on AC power: `powercfg /change standby-timeout-ac 0`.
 - Optional settings: `%LOCALAPPDATA%\StremioKai\dados\kai.env`. Logs: `%LOCALAPPDATA%\StremioKai\logs`.
 - Options: `-SemDownloads`, `-ComLegendas`, `-SemLegendas`, `-SemAdmin` (leaves the firewall alone) and `-Desinstalar` (keeps your videos and the `dados` folder).
-- Not available on Windows: the `nftables` connection limiter (the 8-connections-per-torrent limit still applies).
+- Not available on Windows: the automatic home internet guard (Windows keeps the fixed limit of 8 connections per torrent).
 
 ## Installing on the TV
 
