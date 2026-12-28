@@ -140,6 +140,8 @@ const DEFAULT_SETTINGS = {
   skipMode: 'prompt', // prompt | auto | off
   subtitlesAuto: true,
   autoTranscode: false, // converter no PC sem perguntar quando a TV não toca o arquivo
+  measureRound: 10, // "Medir velocidade": fontes por rodada (1000 = todas da lista)
+  measureAtOnce: 10, // quantas ao mesmo tempo (1000 = todas juntas)
   localAddons: [],
 };
 

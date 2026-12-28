@@ -82,7 +82,7 @@ O que é instalado:
 | Serviço | Porta | O que faz |
 | --- | --- | --- |
 | `stremio-server` | 11470 | Servidor do Stremio, com correções para a TV aplicadas a cada início (continuam valendo depois de atualizar o pacote): conversão parada aguenta 1 h, legendas com acentos certos, todas as faixas de legenda embutidas aparecem e falas do topo da tela ficam no topo. |
-| `kai-downloads` | 11481 | Baixa filmes e séries no PC para ver depois. Tem uma página para pedir downloads pelo celular (`http://IP-DO-PC:11481/`), um addon "Baixados no PC" para o Stremio do PC e do celular (`http://IP-DO-PC:11481/manifest.json`) e ajusta cada arquivo baixado para a TV tocar sem conversão. |
+| `kai-downloads` | 11481 | Baixa filmes e séries no PC para ver depois. Tem uma página para pedir downloads pelo celular (`http://IP-DO-PC:11481/`), um addon "Baixados no PC" para o Stremio do PC e do celular (`http://IP-DO-PC:11481/manifest.json`) e ajusta cada arquivo baixado para a TV tocar sem conversão. Também mede a velocidade de várias fontes ao mesmo tempo para a TV (quantas: Ajustes > Fontes). |
 | `legendas-ia` | 11480 | Addon de legendas traduzidas por IA. Só é instalado se o [Ollama](https://ollama.com/) estiver no PC (ou com `--com-legendas`). |
 
 Ajustes do sistema (com `sudo`; pule com `--sem-sudo`):

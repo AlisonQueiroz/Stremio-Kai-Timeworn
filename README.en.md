@@ -82,7 +82,7 @@ What gets installed:
 | Service | Port | What it does |
 | --- | --- | --- |
 | `stremio-server` | 11470 | The Stremio server, with TV fixes applied on every start (they survive package updates): a paused conversion lasts 1 h, subtitles keep their accents, every embedded subtitle track shows up, and top-of-screen lines stay at the top. |
-| `kai-downloads` | 11481 | Downloads movies and shows to the PC to watch later. It has a page to request downloads from your phone (`http://PC-IP:11481/`), a "Downloaded on PC" addon for Stremio on PC and phone (`http://PC-IP:11481/manifest.json`), and adjusts each downloaded file so the TV plays it without conversion. |
+| `kai-downloads` | 11481 | Downloads movies and shows to the PC to watch later. It has a page to request downloads from your phone (`http://PC-IP:11481/`), a "Downloaded on PC" addon for Stremio on PC and phone (`http://PC-IP:11481/manifest.json`), and adjusts each downloaded file so the TV plays it without conversion. It also measures the speed of several sources at once for the TV (how many: Settings > Sources). |
 | `legendas-ia` | 11480 | Subtitle addon with AI translation (to Brazilian Portuguese). Installed only if [Ollama](https://ollama.com/) is on the PC (or with `--com-legendas`). |
 
 System tweaks (with `sudo`; skip with `--sem-sudo`):

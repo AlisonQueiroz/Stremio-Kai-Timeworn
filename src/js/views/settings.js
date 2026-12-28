@@ -403,6 +403,22 @@ export function SettingsView() {
       { prompt: t('Mostrar botão'), auto: t('Automático'), off: t('Desligado') }[s.skipMode] || t('Mostrar botão')
     );
 
+    // ---- Fontes ----
+    body.appendChild(h('div.set-section', { text: t('Fontes') }));
+    const measure = (title, sub, key, numbers, label, noLimit) => {
+      const opts = numbers.map((n) => ({ id: n, label: t(label, { n: n }) })).concat({ id: 1000, label: t(noLimit) });
+      choose(title, sub, opts, key, s[key], (opts.find((x) => x.id === s[key]) || { label: s[key] }).label);
+    };
+    measure(t('Medir velocidade: fontes por rodada'), t('Quantas fontes medir de cada vez que você aperta'), 'measureRound', [5, 10, 20, 30], '{n} fontes', 'Sem limite (todas da lista)');
+    measure(
+      t('Medir velocidade: quantas por vez'),
+      t('Acima de 10, as lentas são conferidas de novo no fim. Sem o Kai Downloads no PC, a TV mede no máximo 3 por vez.'),
+      'measureAtOnce',
+      [1, 3, 5, 10],
+      '{n} por vez',
+      'Sem limite (todas juntas)'
+    );
+
     // ---- Metadados (opcional, como no Kai) ----
     body.appendChild(h('div.set-section', { text: t('Metadados extras (opcional)') }));
     const keyRow = (title, sub, key, placeholder) => {

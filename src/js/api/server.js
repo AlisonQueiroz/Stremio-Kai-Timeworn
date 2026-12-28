@@ -115,33 +115,61 @@ const DEFAULT_TRACKERS = [
   'tracker:udp://tracker.qu.ax:6969/announce',
 ];
 
+// Onde procurar pessoas: "tracker:..." e "dht:...".
+function peerSources(infoHash, sources) {
+  if (!sources || !sources.length) sources = ['dht:' + infoHash].concat(DEFAULT_TRACKERS);
+  // Torrent abre milhares de conexões curtas e isso lota a tabela de conexões (NAT) do modem/operadora:
+  // a internet da casa toda fica lenta. Por isso busca poucas pessoas e só usa a DHT (muitas consultas
+  // UDP) quando a fonte traz poucos trackers.
+  const norm = sources.map((s) => (/^(tracker|dht):/.test(s) ? s : 'tracker:' + s));
+  const trackers = norm.filter((s) => s.indexOf('tracker:') === 0);
+  const all = trackers.length >= 3 ? trackers : ['dht:' + infoHash].concat(norm);
+  return all.filter((s, i) => all.indexOf(s) === i);
+}
+
+// O torrent de uma fonte, para o PC medir a velocidade. null se não é torrent.
+export function torrentSource(stream, seriesInfo) {
+  // Link direto que também traz o hash: toca pelo link (ver toPlayable), não pelo torrent.
+  if (typeof stream.url === 'string' && stream.url.indexOf('magnet:') !== 0) return null;
+  const mg = !stream.infoHash && typeof stream.url === 'string' && stream.url.indexOf('magnet:') === 0 ? parseMagnet(stream.url) : null;
+  const hash = String(stream.infoHash || (mg && mg.infoHash) || '').toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(hash)) return null;
+  const idx = !mg && stream.fileIdx !== null && stream.fileIdx !== undefined && isFinite(stream.fileIdx) ? +stream.fileIdx : null;
+  const out = { hash: hash, idx: idx, sources: peerSources(hash, mg ? mg.sources : stream.sources) };
+  if (seriesInfo && isFinite(seriesInfo.season) && isFinite(seriesInfo.episode)) {
+    out.season = seriesInfo.season;
+    out.episode = seriesInfo.episode;
+  }
+  return out;
+}
+
+// Torrent que o player abriu ('' = nenhum): uma medição, mesmo de uma tela já fechada, não pode encerrá-lo.
+let playing = '';
+export function setPlaying(hash) {
+  playing = hash || '';
+}
+export function playingHash() {
+  return playing;
+}
+
 function createTorrent(base, infoHash, fileIdx, sources, seriesInfo, timeout) {
   const hasIdx = fileIdx !== null && fileIdx !== undefined && isFinite(fileIdx);
-  if (!sources || !sources.length) sources = ['dht:' + infoHash].concat(DEFAULT_TRACKERS);
-  const body = { torrent: { infoHash: infoHash } };
-  if (sources && sources.length) {
-    // Torrent abre milhares de conexões curtas e isso lota a tabela de conexões (NAT) do modem/operadora:
-    // a internet da casa toda fica lenta. Por isso busca poucas pessoas e só usa a DHT (muitas consultas
-    // UDP) quando a fonte traz poucos trackers.
-    const norm = sources.map((s) => (/^(tracker|dht):/.test(s) ? s : 'tracker:' + s));
-    const trackers = norm.filter((s) => s.indexOf('tracker:') === 0);
-    const all = trackers.length >= 3 ? trackers : ['dht:' + infoHash].concat(norm);
-    body.peerSearch = { sources: all.filter((s, i) => all.indexOf(s) === i), min: 15, max: 50 };
-  }
+  const body = { torrent: { infoHash: infoHash }, peerSearch: { sources: peerSources(infoHash, sources), min: 15, max: 50 } };
   // Arquivo já conhecido: abre direto pela URL (o servidor cria o torrent no primeiro pedido). O POST /create
   // só responde depois de baixar os metadados do torrent, o que leva 10–40 s mesmo em fontes boas.
-  if (hasIdx) return Promise.resolve(torrentUrl(base, infoHash, fileIdx, body.peerSearch ? body.peerSearch.sources : []));
+  if (hasIdx) return Promise.resolve(torrentUrl(base, infoHash, fileIdx, body.peerSearch.sources));
   if (!hasIdx) {
     body.guessFileIdx = {};
     if (seriesInfo && isFinite(seriesInfo.season)) body.guessFileIdx.season = seriesInfo.season;
     if (seriesInfo && isFinite(seriesInfo.episode)) body.guessFileIdx.episode = seriesInfo.episode;
   } else body.guessFileIdx = false;
   return postJSON(base + encodeURIComponent(infoHash) + '/create', body, { timeout: timeout || 30000 }).then(
-    (r) => torrentUrl(base, infoHash, hasIdx ? fileIdx : r && r.guessedFileIdx, body.peerSearch ? body.peerSearch.sources : []),
+    (r) => torrentUrl(base, infoHash, hasIdx ? fileIdx : r && r.guessedFileIdx, body.peerSearch.sources),
     (e) => {
       // Sem resposta (fonte morta esperando os dados do torrent): o servidor continuaria com o torrent aberto
       // procurando gente para sempre. Encerra.
-      getJSON(base + encodeURIComponent(infoHash) + '/remove', { timeout: 4000, quiet: true }).catch(() => {});
+      // timeout só vem da medição: se o player abriu esta mesma fonte enquanto isso, é dele.
+      if (!timeout || infoHash !== playing) getJSON(base + encodeURIComponent(infoHash) + '/remove', { timeout: 4000, quiet: true }).catch(() => {});
       throw e;
     }
   );

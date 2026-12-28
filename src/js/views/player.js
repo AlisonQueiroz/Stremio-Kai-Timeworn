@@ -220,6 +220,7 @@ function PlayerView(opts) {
     currentAudio = null; // outro arquivo: a ordem das faixas pode mudar
     audioLost = false;
     hideSkip();
+    downloads.measurePlaying(stream);
     server
       .toPlayable(stream, seriesInfo())
       .then((res) => {
@@ -2005,6 +2006,7 @@ function PlayerView(opts) {
       }
       // Saiu do player: o torrent não precisa ficar procurando gente no PC.
       if (viaServer) server.removeTorrent(mediaUrl);
+      if (server.playingHash() === server.streamKey(stream).split(':')[0]) server.setPlaying('');
     },
   };
 }

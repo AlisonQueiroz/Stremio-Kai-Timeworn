@@ -19,6 +19,7 @@ import html
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -74,7 +75,7 @@ CONFIG = {
     "test_seconds": 25,     # tempo de teste por fonte
     "stall_seconds": 900,   # sem nenhum byte por esse tempo: troca de fonte
 }
-VERSION = "1.24.2"
+VERSION = "1.25.0"
 UA = "Mozilla/5.0 (kai-downloads)"
 DEFAULT_TRACKERS = [
     "tracker:udp://tracker.opentrackr.org:1337/announce",
@@ -329,6 +330,8 @@ def busy_reason():
             return "downloads"
     if active_streams[0] > 0:
         return "player da página"
+    if measuring[0] and not measuring[0].finished:
+        return "medindo velocidade"
     if time.time() - page_seen[0] < 120:
         return "página aberta"  # alguém mexendo na página (ela só avisa quando está visível na tela)
     local = desktop_in_use()
@@ -606,6 +609,295 @@ def audio_ok(audio, want):
     if not langs or langs <= {"und"}:
         return 1  # sem marca no arquivo: talvez
     return 0
+
+
+# ---------- Medir velocidade (botão "Medir velocidade" da TV) ----------
+# O navegador da TV só abre 6 conexões com o mesmo servidor: para medir muitas fontes juntas, quem lê é o PC.
+# A TV manda a lista (POST /measure), pergunta o andamento a cada segundo e para quando quiser.
+class Measure:
+    TIME = 18            # segundos de leitura por fonte
+    PART = 4 * 1024 * 1024
+    CALM = 10            # até tantas juntas o resultado é confiável (28/12/2026: de 30 fontes, 10 juntas acharam 19 vivas, 20 acharam 14, 30 acharam 12)
+    SLOW = 1_000_000     # bytes/s: quem deu menos que isso numa medição com muitas juntas é conferida de novo
+    SILENT = 15          # sem a TV perguntar por esse tempo (app fechado): para
+
+    def __init__(self, sources, parallel):
+        self.id = secrets.token_hex(8)
+        self.items = [{"src": s, "state": "queue", "speed": None, "peers": 0, "cached": False, "audio": None} for s in sources]
+        self.parallel = max(1, min(int(parallel or 1), len(self.items)))
+        self.cv = threading.Condition()
+        self.stop = threading.Event()
+        self.polled = time.monotonic()
+        self.keep = ""       # torrent que a TV abriu para tocar: não encerrar
+        self.active = {}     # hash -> quando começou
+        self.second = self.finished = self.gone = False
+        self.total, self.done, self.spent = len(self.items), 0, 0.0
+        self.others = set()  # torrents que outra pessoa já tinha aberto: não são nossos para encerrar
+        self.closed = {}     # hash -> quando nós encerramos
+        self.old = None      # a medição anterior, enquanto ela ainda não terminou
+
+    def start(self, old=None):
+        self.old = old if old and not old.finished else None
+        threading.Thread(target=self.run, daemon=True).start()
+        return self
+
+    def halt(self, id_, keep):
+        """Para a medição `id_`. O filme escolhido vale também para as anteriores que ainda estão terminando."""
+        m, found = self, False
+        while m:
+            found = found or m.id == id_
+            if found:
+                m.keep = keep
+                m.stop.set()
+            m = m.old
+
+    def run(self):
+        try:
+            old, left = self.old, set()
+            if old:  # espera a anterior soltar os torrents dela (um pedido que está no ar leva até 20 s, e encerrar, mais um pouco)
+                old.stop.set()
+                t0 = time.monotonic()
+                while not old.finished and time.monotonic() - t0 < 40:
+                    time.sleep(0.1)
+                with old.cv:
+                    left = set() if old.finished else set(old.active) - old.others - {old.keep}
+                if old.finished:
+                    self.old = None
+            try:
+                eng = http_json(f"{CONFIG['stremio']}/stats.json", timeout=5) or {}
+                self.others = {h for h, e in eng.items() if isinstance(e, dict)} - left
+            except Exception:  # noqa: BLE001
+                self.gone = True
+                return
+            again = self.round(self.items, self.parallel)
+            if again and not self.over():
+                with self.cv:
+                    self.second = True
+                    self.total, self.done, self.spent = len(again), 0, 0.0
+                self.round(again, self.CALM)
+        finally:
+            with self.cv:
+                self.finished = True
+
+    def over(self):
+        if time.monotonic() - self.polled > self.SILENT:
+            self.stop.set()
+        return self.stop.is_set() or self.gone
+
+    def round(self, items, parallel):
+        """Mede todas, `parallel` por vez. Devolve as que merecem uma segunda medição."""
+        todo, again = list(items), []
+        crowd = not self.second and parallel > self.CALM
+
+        def next_item():
+            with self.cv:
+                while todo and not self.over():
+                    # Dois arquivos do mesmo torrent: o servidor conta os dois juntos, então nunca ao mesmo tempo.
+                    it = next((x for x in todo if x["src"]["hash"] not in self.active), None)
+                    if it:
+                        todo.remove(it)
+                        self.active[it["src"]["hash"]] = time.monotonic()
+                        it["state"] = "run"
+                        return it
+                    self.cv.wait(0.5)
+
+        def work():
+            while True:
+                it = next_item()
+                if not it:
+                    return
+                t0 = time.monotonic()
+                r = None
+                try:
+                    r = self.one(it["src"])
+                except Exception as e:  # noqa: BLE001
+                    log("medição falhou:", type(e).__name__)
+                    r = {"speed": 0, "peers": 0, "cached": False, "audio": None}
+                finally:
+                    with self.cv:
+                        self.active.pop(it["src"]["hash"], None)
+                        self.cv.notify_all()
+                        if r is None:  # parou no meio: não diz nada sobre a fonte
+                            it["state"] = "done" if it["speed"] is not None else "none"
+                        else:
+                            self.done += 1
+                            self.spent += time.monotonic() - t0
+                            if crowd and r["speed"] < self.SLOW and not r["cached"]:
+                                again.append(it)
+                                it["state"] = "again"
+                                it["first"] = r  # ainda não vale: a TV guardaria um número baixo demais
+                            else:
+                                # Na segunda vez vale a melhor das duas.
+                                p = it.pop("first", None)
+                                it.update(p if p and not r["cached"] and p["speed"] > r["speed"] else r)
+                                it["state"] = "done"
+
+        threads = [threading.Thread(target=work, daemon=True) for _ in range(min(parallel, len(items)))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return again
+
+    def one(self, s):
+        h, base = s["hash"], CONFIG["stremio"]
+        none = {"speed": 0, "peers": 0, "cached": False, "audio": None}
+        ended = threading.Event()
+        served, asked, eof, samples = [0], [0.0], threading.Event(), []
+        try:
+            # Alguém abriu esta fonte depois que a medição começou: mede, mas não encerra.
+            if time.monotonic() - self.closed.get(h, -60) > 5:
+                try:
+                    if http_json(f"{base}/{h}/stats.json", timeout=5):
+                        self.others.add(h)
+                except Exception:  # noqa: BLE001
+                    pass
+            idx = s.get("idx")
+            if idx is None:
+                guess = {} if s.get("season") is None else {"season": s["season"], "episode": s.get("episode")}
+                body = {"torrent": {"infoHash": h}, "guessFileIdx": guess,
+                        "peerSearch": {"sources": s["sources"], "min": 15, "max": 50}}
+                try:
+                    idx = (http_json(f"{base}/{h}/create", body, timeout=self.TIME) or {}).get("guessedFileIdx")
+                except Exception as e:  # noqa: BLE001
+                    if self.over():
+                        return None
+                    if not self.alive():
+                        self.gone = True
+                        return None
+                    # Conexão recusada ou cortada: o servidor reiniciou, não é culpa da fonte.
+                    return None if isinstance(getattr(e, "reason", e), ConnectionError) else none
+                if idx is None:
+                    return none
+            with self.cv:
+                if h in self.active:  # abriu: o tempo dela conta a partir daqui
+                    self.active[h] = time.monotonic()
+            url = f"{base}/{h}/{int(idx)}?" + "&".join("tr=" + urllib.parse.quote(x, safe="") for x in s["sources"])
+            if self.over():
+                return None
+
+            def read():
+                # Do começo, em pedaços seguidos, como o player: mede o que a fonte sustenta, e o começo já fica no PC.
+                at = 0
+                while not ended.is_set():
+                    try:
+                        asked[0] = time.monotonic()
+                        req = urllib.request.Request(url, headers={"Range": f"bytes={at}-{at + self.PART - 1}", "User-Agent": UA})
+                        with urllib.request.urlopen(req, timeout=self.TIME + 10) as r:
+                            got, size = 0, int(r.headers.get("Content-Length") or self.PART)
+                            while not ended.is_set():
+                                b = r.read(65536)
+                                if not b:
+                                    break
+                                got += len(b)
+                                served[0] += len(b)
+                        at += got
+                        if got < size:
+                            ended.wait(1)  # cortou no meio
+                        elif size < self.PART:
+                            return eof.set()  # fim do arquivo
+                    except urllib.error.HTTPError as e:
+                        return eof.set() if e.code == 416 else None
+                    except Exception:  # noqa: BLE001
+                        ended.wait(1)
+
+            threading.Thread(target=read, daemon=True).start()
+            t0, first, last, peers, lost = time.monotonic(), None, None, 0, 0
+            while True:
+                if self.stop.wait(1) or self.over():
+                    return None
+                now = time.monotonic()
+                samples.append(served[0])
+                try:
+                    st = http_json(f"{base}/{h}/stats.json", timeout=5) or {}
+                    lost = 0
+                    peers = max(peers, st.get("peers") or 0)
+                    if last and (st.get("downloaded") or 0) < last[1]:
+                        return None  # a contagem recomeçou: o servidor reiniciou no meio
+                    if st.get("downloaded"):
+                        last = (time.monotonic(), st["downloaded"])
+                        first = first or last
+                except Exception as e:  # noqa: BLE001
+                    lost += 1
+                    cut = isinstance(getattr(e, "reason", e), ConnectionError)
+                    if (cut or lost >= 3) and not self.alive():
+                        self.gone = True
+                        return None
+                    if cut:
+                        return None  # reiniciou no meio: o que foi medido não vale
+                if now - t0 >= self.TIME:
+                    break
+            # Média desde os primeiros dados (não o pico): é o que o filme vai ter para tocar.
+            speed = (last[1] - first[1]) / (last[0] - first[0]) if first and last[0] - first[0] >= 2 else 0
+            if first and not speed and last[0] - first[0] < 2:
+                speed = last[1] / (last[0] - t0)  # os primeiros dados chegaram bem no fim
+            # Entregou bastante quase sem baixar, e continuava entregando: o vídeo já está no PC. Se parou, é só o
+            # começo, deixado por uma medição anterior.
+            flowing = eof.is_set() or served[0] - (samples[-5] if len(samples) >= 5 else 0) >= self.PART
+            cached = served[0] >= 3 * self.PART and speed < 64 * 1024 and flowing
+            audio = None
+            if speed or cached:
+                try:
+                    tr = http_json(f"{base}/tracks/" + urllib.parse.quote(url, safe=""), timeout=20) or []
+                    audio = [str(x.get("lang") or "und").lower() for x in tr if x.get("type") == "audio"] or None
+                except Exception:  # noqa: BLE001
+                    pass
+            return {"speed": round(max(0, speed)), "peers": peers, "cached": cached, "audio": audio}
+        finally:
+            ended.set()
+            self.close(h)
+            if time.monotonic() - asked[0] < 1:  # um pedido que estava no ar pode ter reaberto o torrent
+                time.sleep(0.5)
+                self.close(h)
+
+    def alive(self):
+        for _ in range(2):
+            try:
+                http_json(f"{CONFIG['stremio']}/settings", timeout=5)
+                return True
+            except Exception:  # noqa: BLE001
+                pass
+        return False
+
+    def close(self, h):
+        if h != self.keep and h not in self.others:
+            remove_engine(h)
+            self.closed[h] = time.monotonic()
+
+    def public(self):
+        with self.cv:
+            self.polled = now = time.monotonic()
+            worst = self.TIME + 3
+            par = self.CALM if self.second else self.parallel
+            # Uma rodada inteira conta junto: poucas que falharam na hora dizem pouco sobre o resto.
+            some = min(par, self.CALM)
+            avg = (self.spent + worst * some) / (self.done + some)
+            run = [max(1, worst - (now - t)) for t in self.active.values()]
+            waiting = sum(1 for x in self.items if x["state"] == ("again" if self.second else "queue"))
+            # Quem espera só começa quando uma acabar, e leva uma rodada inteira.
+            turns = (min(run) if len(run) >= par else 0) + -(-waiting // par) * avg if waiting else 0
+            secs = max([(waiting * avg + sum(run)) / par, turns] + run)
+            return {"id": self.id, "total": self.total, "done": self.done, "second": self.second, "secs": int(secs + 0.999),
+                    "finished": self.finished, "gone": self.gone,
+                    "items": [{k: x[k] for k in ("state", "speed", "peers", "cached", "audio")} for x in self.items]}
+
+
+measuring = [None]
+
+
+def measure_sources(b):
+    """O que a TV mandou, conferido: vira endereço no servidor do Stremio."""
+    out = []
+    for s in (b.get("sources") or [])[:1000]:
+        h = str(s.get("hash") or "").lower()
+        if not re.match(r"^[0-9a-f]{40}$", h):
+            raise ValueError("hash inválido")
+        num = lambda v: None if v is None or v == "" else int(v)
+        out.append({"hash": h, "idx": num(s.get("idx")), "season": num(s.get("season")), "episode": num(s.get("episode")),
+                    "sources": [str(x) for x in (s.get("sources") or []) if re.match(r"^(tracker|dht):", str(x))][:60]})
+    if not out:
+        raise ValueError("nenhuma fonte")
+    return out
 
 
 # ---------- Worker ----------
@@ -1667,6 +1959,11 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/track/([0-9a-f]{16})/(\d+)\.ass$", path)
         if m and not self.is_public():
             return self.serve_track(m.group(1), int(m.group(2)))
+        if path == "/measure.json" and not self.is_public():
+            m = measuring[0]
+            if not m or m.id != urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("id", [""])[0]:
+                return self.send_json(404, {})
+            return self.send_json(200, m.public())
         if path == "/track-seg.ass" and not self.is_public():
             return self.serve_track_segment()
         return self.send_json(404, {})
@@ -2001,6 +2298,20 @@ class Handler(BaseHTTPRequestHandler):
                 save_state()
                 wake.set()
                 return self.send_json(200, {"added": added})
+            if path == "/measure" and not self.is_public():
+                b = self.body()
+                try:
+                    new = Measure(measure_sources(b), b.get("parallel"))
+                except (ValueError, TypeError, AttributeError) as e:
+                    return self.send_json(400, {"error": str(e)})
+                with lock:
+                    old, measuring[0] = measuring[0], new
+                return self.send_json(200, new.start(old).public())
+            if path == "/measure/stop" and not self.is_public():
+                b = self.body()
+                if measuring[0]:
+                    measuring[0].halt(b.get("id"), str(b.get("keep") or "").lower())
+                return self.send_json(200, {"ok": True})
             if path == "/account/login":
                 b = self.body()
                 try:

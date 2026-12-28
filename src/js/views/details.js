@@ -32,6 +32,10 @@ export function sortedVideos(meta) {
     });
 }
 
+// Torrents que a TV está medindo: nunca dois arquivos do mesmo ao mesmo tempo (o primeiro a acabar encerraria o
+// outro), nem se a medição anterior, de uma lista já fechada, ainda está terminando.
+const busy = {};
+
 function DetailsView(type, id, opts) {
   const el = h('div.view');
   const bg = h('img.details-bg', { alt: '' });
@@ -47,7 +51,7 @@ function DetailsView(type, id, opts) {
   let season = null;
   let streamsVideo = null;
   let stopMeasuring = null;
-  let playingHash = ''; // torrent que o player abriu: a medição não pode encerrá-lo
+  let streamsToken = 0; // muda a cada lista de fontes aberta: reabrir o mesmo episódio é outra lista
   let refreshOnPc = null; // atualiza a marca "No PC" da lista de fontes aberta (ao voltar do player)
   let alive = true;
   let watchBtn = null;
@@ -363,7 +367,16 @@ function DetailsView(type, id, opts) {
   }
 
   // ---------- Episódios ----------
+  // Saiu da lista de fontes: ninguém mais acompanha a medição.
+  function leaveStreams() {
+    if (stopMeasuring) stopMeasuring();
+    stopMeasuring = null;
+    streamsVideo = null;
+    streamsToken++;
+  }
+
   function showEpisodes(focusVideoId) {
+    leaveStreams();
     mode = 'episodes';
     clear(panel);
     const seasons = uniqueSeasons();
@@ -538,8 +551,11 @@ function DetailsView(type, id, opts) {
   }
 
   function showStreams(video, focusFirst) {
+    leaveStreams();
     mode = 'streams';
     streamsVideo = video;
+    const token = streamsToken;
+    const here = () => alive && streamsToken === token;
     clear(panel);
     const head = isSeries() ? 'T' + video.season + 'E' + video.episode + ' · ' + (video.name || video.title || '') : t('Fontes');
     const filterBtn = h('div.btn.small', { focusable: true, text: t('Todos') + ' ›', onSelect: () => filterMenu() });
@@ -617,14 +633,11 @@ function DetailsView(type, id, opts) {
     }
 
     // ---------- Medir velocidade ----------
-    // O PC mede a velocidade real das fontes torrent mais promissoras, UMA de cada vez, por até ~18 s.
-    // Um torrent tenta conexões novas sem parar (a maioria das pessoas não responde); vários juntos passam do
-    // que a tabela de conexões (NAT) do modem/operadora aguenta e a internet da casa toda trava — e, com a
-    // rede travada, nenhuma fonte consegue pessoas. Um por vez fica igual a assistir: funciona.
-    // A TV só pede pedacinhos espalhados do arquivo (512 KB): o PC baixa trechos de verdade sem a TV
-    // guardar o vídeo na memória. Fonte sem resposta em DEAD_MS é descartada mais cedo.
-    const MEASURE_PARALLEL = 1;
-    const MEASURE_MAX = 10;
+    // Mede a velocidade real das fontes torrent mais promissoras por ~18 s cada, várias ao mesmo tempo (Ajustes >
+    // Fontes). Quem lê é o PC (Kai Downloads): o navegador da TV só abre 6 conexões com o mesmo servidor, e as
+    // fontes mortas prenderiam todas. Sem esse serviço, a TV mede sozinha, TV_PARALLEL por vez.
+    const TV_PARALLEL = 3;
+    const setNum = (k) => Math.max(1, Number(store.settings()[k]) || 10);
     const MEASURE_MS = 18000;
     // Uma fonte boa pode levar ~10 s para achar a primeira pessoa (trackers + metadados): antes disso não é morta.
     const DEAD_MS = 18000;
@@ -632,7 +645,8 @@ function DetailsView(type, id, opts) {
     let measuring = false;
     let stopRequested = false;
     stopMeasuring = () => measuring && measureSpeeds();
-    const run = { total: 0, done: 0, spent: 0, inflight: [], queue: [], shownSecs: Infinity, timer: null };
+    const run = { total: 0, done: 0, spent: 0, inflight: [], queue: [], parallel: 1, second: false, pcSecs: null, shownSecs: Infinity, timer: null };
+    let stopOnPc = null; // medição rodando no PC: pede para parar
 
     // ---------- Velocidades medidas (guardadas por 3 dias, sobrevivem a reiniciar a TV) ----------
     // v3: as medições anteriores davam "sem resposta" falso (desistiam cedo ou mediam várias fontes juntas com a rede travada).
@@ -778,7 +792,7 @@ function DetailsView(type, id, opts) {
               stop();
               const end = () => {
                 // Encerra o torrent medido, a não ser que o player tenha acabado de abrir esta mesma fonte.
-                if (server.torrentHash(url) !== playingHash) server.removeTorrent(url);
+                if (server.torrentHash(url) !== server.playingHash()) server.removeTorrent(url);
                 resolve(result);
               };
               if (!result || (!result.speed && !result.cached)) return end();
@@ -793,6 +807,8 @@ function DetailsView(type, id, opts) {
             };
             const note = (hs) => {
               if (!hs) return;
+              // A contagem recomeçou: o servidor reiniciou no meio, isto não é um resultado.
+              if (last && hs.downloaded < last.bytes) return finish(null);
               peers = Math.max(peers, hs.peers);
               if (!hs.downloaded) return;
               last = { at: Date.now(), bytes: hs.downloaded };
@@ -801,7 +817,7 @@ function DetailsView(type, id, opts) {
             // Média desde os primeiros dados (não o pico): é o que o filme vai ter para tocar.
             const sustained = () => (first && last.at - first.at >= 2000 ? ((last.bytes - first.bytes) * 1000) / (last.at - first.at) : 0);
             tick = setInterval(() => {
-              if (!alive || streamsVideo !== video || stopRequested) return finish(null);
+              if (!here() || stopRequested) return finish(null);
               const elapsed = Date.now() - started;
               if (elapsed >= DEAD_MS && !peers && !first && !served) return finish({ speed: 0, peers: 0 });
               if (elapsed < MEASURE_MS) return server.torrentHealth(url).then(note);
@@ -946,15 +962,18 @@ function DetailsView(type, id, opts) {
     function measureProgress() {
       const now = Date.now();
       const left = run.total - run.done;
-      const avg = run.done ? Math.min(MAX_ITEM_MS, run.spent / run.done) : MAX_ITEM_MS;
+      const avg = Math.min(MAX_ITEM_MS, (run.spent + MAX_ITEM_MS * run.parallel) / (run.done + run.parallel));
       let work = run.queue.length * avg;
       run.inflight.forEach((st) => (work += Math.max(1000, MAX_ITEM_MS - (now - st))));
-      const est = Math.ceil(work / MEASURE_PARALLEL / 1000);
-      run.shownSecs = Math.min(run.shownSecs, est);
+      // Quem espera só começa quando uma acabar, e leva uma rodada inteira.
+      if (run.queue.length) work = Math.max(work, Math.ceil(run.queue.length / run.parallel) * avg * run.parallel);
+      const est = run.pcSecs !== null ? run.pcSecs : Math.ceil(work / run.parallel / 1000);
+      // Só sobe quando estava claramente errado (várias fontes falharam na hora e a média enganou).
+      if (est < run.shownSecs || est > run.shownSecs * 1.25 + 3) run.shownSecs = est;
       const secs = left ? Math.max(1, run.shownSecs) : 0;
       sub.textContent = stopRequested
         ? t('Parando a medição...')
-        : t('Medindo velocidade: {done} de {total}  ·  ~{secs} s restantes', { done: run.done, total: run.total, secs: secs });
+        : t(run.second ? 'Conferindo as lentas: {done} de {total}  ·  ~{secs} s restantes' : 'Medindo velocidade: {done} de {total}  ·  ~{secs} s restantes', { done: run.done, total: run.total, secs: secs });
       barFill.style.width = Math.round((run.done / Math.max(1, run.total)) * 100) + '%';
     }
 
@@ -962,6 +981,7 @@ function DetailsView(type, id, opts) {
       if (measuring) {
         if (stopRequested) return;
         stopRequested = true;
+        if (stopOnPc) stopOnPc();
         speedBtn.textContent = '■ ' + t('Parando...');
         measureProgress();
         return;
@@ -969,7 +989,7 @@ function DetailsView(type, id, opts) {
       if (!serverOk) return toast(t('Torrent precisa do stremio-service rodando no PC. Configure em Ajustes.'), 5000);
       const candidates = Array.prototype.slice
         .call(list.querySelectorAll('.stream'))
-        .filter((el) => el.offsetParent !== null && !el.classList.contains('disabled') && el.__stream && server.needsServer(el.__stream));
+        .filter((el) => el.offsetParent !== null && !el.classList.contains('disabled') && el.__stream && server.torrentSource(el.__stream));
       // Fonte que o addon já diz ter 0 seeds não é medida (não tem quem envie).
       candidates.filter((el) => streamSeeds(el.__stream) === 0).forEach((el) => setSpeedTag(el, t('0 seeds'), 'warn'));
       const ranked = candidates
@@ -981,7 +1001,7 @@ function DetailsView(type, id, opts) {
       // Pula as já medidas (nesta tela ou nos últimos 3 dias): "Medir mais 10" continua de onde parou.
       // Se tudo já foi medido, mede de novo do começo.
       const pending = ranked.filter((el) => typeof el.__speed !== 'number');
-      const queue = (pending.length ? pending : ranked).slice(0, MEASURE_MAX);
+      const queue = (pending.length ? pending : ranked).slice(0, setNum('measureRound'));
       if (!queue.length) return toast(t('Nenhuma fonte torrent para medir.'));
       measuring = true;
       stopRequested = false;
@@ -990,6 +1010,9 @@ function DetailsView(type, id, opts) {
       run.spent = 0;
       run.queue = queue;
       run.inflight = [];
+      run.parallel = 1;
+      run.second = false;
+      run.pcSecs = null;
       run.shownSecs = Infinity;
       speedBtn.textContent = '■ ' + t('Parar medição');
       queue.forEach((el) => {
@@ -999,34 +1022,45 @@ function DetailsView(type, id, opts) {
       measureProgress();
       run.timer = setInterval(measureProgress, 1000);
 
+      let pcGone = false;
+      const hashOf = (el) => server.torrentSource(el.__stream).hash;
       const worker = () => {
-        const el = queue.shift();
-        if (!el || stopRequested || !alive || streamsVideo !== video) return Promise.resolve();
+        if (!queue.length || stopRequested || pcGone || !here()) return Promise.resolve();
+        const el = queue.find((x) => !busy[hashOf(x)]);
+        if (!el) return new Promise((r) => setTimeout(r, 500)).then(worker);
+        queue.splice(queue.indexOf(el), 1);
+        busy[hashOf(el)] = true;
         setSpeedTag(el, t('medindo...'));
         const t0 = Date.now();
         run.inflight.push(t0);
-        return measureOne(el.__stream).then((r) => {
-          run.inflight.splice(run.inflight.indexOf(t0), 1);
-          if (r) {
-            run.done++;
-            run.spent += Date.now() - t0;
-            el.__speed = r.cached ? CACHED_SPEED : r.speed;
-            speedTag(el, el.__stream, r);
-            if (r.audio) audioTag(el, r.audio);
-            saveSpeed(el.__stream, r.speed, { cached: !!r.cached, audio: r.audio || null });
-            applySort();
-          }
-          return worker();
-        });
+        return measureOne(el.__stream)
+          // Nada veio: é a fonte ou o servidor que caiu?
+          .then((r) => (r && !r.speed && !r.cached ? server.check().then((s) => (s.ok ? r : ((pcGone = true), null))) : r))
+          .then((r) => {
+            delete busy[hashOf(el)];
+            run.inflight.splice(run.inflight.indexOf(t0), 1);
+            if (r) {
+              run.done++;
+              run.spent += Date.now() - t0;
+              result(el, r);
+              applySort();
+            }
+            return worker();
+          });
       };
-      const workers = [];
-      for (let i = 0; i < MEASURE_PARALLEL; i++) workers.push(worker());
-      Promise.all(workers).then(() => {
+      const byTv = () => {
+        const workers = [];
+        run.parallel = Math.min(TV_PARALLEL, setNum('measureAtOnce'));
+        for (let i = 0; i < run.parallel; i++) workers.push(worker());
+        return Promise.all(workers).then(() => pcGone);
+      };
+      measureOnPc(queue.slice(), byTv).then((gone) => {
         clearInterval(run.timer);
+        stopOnPc = null;
         measuring = false;
         const left = ranked.filter((el) => typeof el.__speed !== 'number').length;
-        speedBtn.textContent = '⚡ ' + (left ? t('Medir mais {n}', { n: Math.min(MEASURE_MAX, left) }) : t('Medir velocidade'));
-        if (!alive || streamsVideo !== video) return;
+        speedBtn.textContent = '⚡ ' + (left ? t('Medir mais {n}', { n: Math.min(setNum('measureRound'), left) }) : t('Medir velocidade'));
+        if (!here()) return;
         // Fontes que ficaram na fila (parou no meio) perdem a etiqueta.
         Array.prototype.slice.call(list.querySelectorAll('.stream')).forEach((el) => {
           const tag = el.querySelector('.s-speed');
@@ -1037,9 +1071,80 @@ function DetailsView(type, id, opts) {
         list.scrollTop = 0;
         const first = firstVisibleItem();
         if (first) nav.focus(first);
+        if (gone === true) return toast(t('O PC parou de responder. A medição foi interrompida.'), 5000);
         const anyFast = Array.prototype.slice.call(list.querySelectorAll('.stream')).some((el) => el.__speed > 0);
         toast(anyFast ? t('Fontes reordenadas pela velocidade medida.') : t('Nenhuma das fontes medidas está baixando.'));
       });
+    }
+
+    function result(el, r) {
+      el.__speed = r.cached ? CACHED_SPEED : r.speed;
+      speedTag(el, el.__stream, r);
+      if (r.audio) audioTag(el, r.audio);
+      saveSpeed(el.__stream, r.speed, { cached: !!r.cached, audio: r.audio || null });
+    }
+
+    // Manda a lista para o PC e acompanha uma vez por segundo. Resolve true se o PC sumiu no meio.
+    function measureOnPc(els, byTv) {
+      const info = isSeries() ? { season: video.season, episode: video.episode } : null;
+      return downloads.measureStart(els.map((el) => server.torrentSource(el.__stream, info)), setNum('measureAtOnce')).then(
+        (job) =>
+          new Promise((resolve) => {
+            const shown = els.map(() => '');
+            let misses = 0;
+            let ended = false;
+            const end = (gone) => {
+              if (ended) return;
+              ended = true;
+              resolve(gone);
+            };
+            stopOnPc = () => {
+              downloads.measureStop(job.id);
+              end(false);
+            };
+            const show = (st) => {
+              let any = false;
+              st.items.forEach((it, i) => {
+                const key = it.state + '|' + it.speed + '|' + it.cached;
+                if (key === shown[i]) return;
+                shown[i] = key;
+                if (it.speed !== null) {
+                  result(els[i], it);
+                  any = true;
+                } else setSpeedTag(els[i], it.state === 'run' ? t('medindo...') : t('na fila'));
+              });
+              if (st.second && !run.second) run.shownSecs = Infinity;
+              run.second = st.second;
+              run.total = st.total;
+              run.done = st.done;
+              run.pcSecs = st.secs;
+              if (any) applySort();
+              measureProgress();
+            };
+            const poll = () => {
+              if (ended) return;
+              if (stopRequested || !here()) return stopOnPc();
+              downloads.measureState(job.id).then(
+                (st) => {
+                  if (ended) return;
+                  if (!here()) return stopOnPc();
+                  misses = 0;
+                  show(st);
+                  if (st.finished) return end(st.gone);
+                  setTimeout(poll, 1000);
+                },
+                (e) => {
+                  // 404: outra TV começou uma medição, ou o serviço reiniciou.
+                  if (e.status === 404 || ++misses >= 3) return end(e.status !== 404);
+                  setTimeout(poll, 1000);
+                }
+              );
+            };
+            show(job);
+            setTimeout(poll, stopRequested ? 0 : 1000);
+          }),
+        () => byTv()
+      );
     }
 
     function speedOf(s) {
@@ -1144,8 +1249,10 @@ function DetailsView(type, id, opts) {
   function play(video, stream, all) {
     const li = stremio.libraryItem(meta.id);
     const resumeMs = li && li.state && li.state.video_id === video.id ? li.state.timeOffset : 0;
-    playingHash = server.streamKey(stream).split(':')[0];
-    const start = (ms) => openPlayer({ meta: meta, video: video, stream: stream, streams: all, startTime: ms, isSeries: isSeries() });
+    const start = (ms) => {
+      downloads.measurePlaying(stream);
+      openPlayer({ meta: meta, video: video, stream: stream, streams: all, startTime: ms, isSeries: isSeries() });
+    };
     if (resumeMs > 30000) {
       menu(
         t('Continuar de onde parou?'),
@@ -1209,7 +1316,6 @@ function DetailsView(type, id, opts) {
     // Abriu o player: medir outras fontes ao mesmo tempo disputaria a internet com o filme.
     onHide: () => stopMeasuring && stopMeasuring(),
     onShow: () => {
-      playingHash = '';
       if (meta && watchBtn) updateButtons();
       loadVisibleImages(panel, 300);
       // Voltou do player: o que estava tocando agora está (em parte) no PC.
