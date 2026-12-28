@@ -216,7 +216,8 @@ export function DownloadsView() {
       listEl.appendChild(spinnerLine(t('Carregando...')));
       refresh().then(() => {
         const first = listEl.querySelector('.stream');
-        if (first) nav.focus(first);
+        // Vindo da barra de abas, o foco continua na aba.
+        if (first && !bar.contains(nav.current())) nav.focus(first);
       });
       clearInterval(timer);
       timer = setInterval(refresh, REFRESH_MS);
